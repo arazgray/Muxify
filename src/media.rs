@@ -170,6 +170,38 @@ impl Stream {
             })
             .unwrap_or_default()
     }
+
+    pub fn track_format(&self) -> TrackFormat {
+        if self.codec_type == "audio" {
+            return TrackFormat::Audio;
+        }
+        match self.codec_name.as_str() {
+            "subrip" => TrackFormat::SubRip,
+            "mov_text" => TrackFormat::TimedText,
+            "ass" => TrackFormat::Ass,
+            "webvtt" => TrackFormat::WebVtt,
+            "hdmv_pgs_subtitle" => TrackFormat::Pgs,
+            _ => TrackFormat::OtherSubtitle,
+        }
+    }
+
+    pub fn normalization(&self) -> Normalization {
+        let mut flags: Vec<_> = self
+            .disposition
+            .iter()
+            .filter(|(_, value)| **value != 0)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        flags.sort_unstable();
+        Normalization {
+            format: self.track_format(),
+            disposition: if flags.is_empty() {
+                "0".into()
+            } else {
+                flags.join("+")
+            },
+        }
+    }
 }
 
 pub fn probe(path: &Path) -> Result<Probe, String> {
@@ -206,6 +238,163 @@ pub struct Export {
 pub struct Track {
     pub index: u32,
     pub title: Option<String>,
+    pub normalization: Option<Normalization>,
+}
+
+pub struct Normalization {
+    format: TrackFormat,
+    disposition: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TrackFormat {
+    Audio,
+    SubRip,
+    TimedText,
+    Ass,
+    WebVtt,
+    Pgs,
+    OtherSubtitle,
+}
+
+impl TrackFormat {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Audio => "mka",
+            Self::SubRip | Self::TimedText => "srt",
+            Self::Ass => "ass",
+            Self::WebVtt => "vtt",
+            Self::Pgs => "sup",
+            Self::OtherSubtitle => "mks",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Audio => "Matroska audio",
+            Self::SubRip | Self::TimedText => "SubRip subtitle",
+            Self::Ass => "ASS subtitle",
+            Self::WebVtt => "WebVTT subtitle",
+            Self::Pgs => "PGS subtitle",
+            Self::OtherSubtitle => "Matroska subtitle",
+        }
+    }
+
+    fn muxer(self) -> &'static str {
+        match self {
+            Self::Audio | Self::OtherSubtitle => "matroska",
+            Self::SubRip | Self::TimedText => "srt",
+            Self::Ass => "ass",
+            Self::WebVtt => "webvtt",
+            Self::Pgs => "sup",
+        }
+    }
+
+    pub fn editable_text(self) -> bool {
+        matches!(
+            self,
+            Self::SubRip | Self::TimedText | Self::Ass | Self::WebVtt
+        )
+    }
+
+    fn normalize(self, file: &Path) -> Result<(), String> {
+        if !self.editable_text() {
+            return Err("This subtitle format doesn't support Persian text normalization.".into());
+        }
+        let text = fs::read_to_string(file)
+            .map_err(|err| format!("Couldn't read the subtitle text: {err}"))?;
+        let normalized = if self == Self::Ass {
+            subtitle::normalize_ass(&text)
+        } else {
+            subtitle::normalize(&text)
+        };
+        fs::write(file, normalized)
+            .map_err(|err| format!("Couldn't write the normalized subtitle: {err}"))
+    }
+}
+
+pub struct TrackExport {
+    pub path: PathBuf,
+    pub stream: Option<u32>, // None for an SRT sidecar.
+    pub stamp: Option<Stamp>,
+    pub format: TrackFormat,
+    pub title: Option<String>,
+    pub persian: bool,
+}
+
+pub fn export_track(job: TrackExport, output: &Path) -> Result<PathBuf, String> {
+    let path = local_path(&job.path)?;
+    let output = local_path(output)?;
+    ensure_new(&output)?;
+    if let Some(stamp) = job.stamp {
+        stamp.check(&path)?;
+    }
+    let mut file = staged_file(&output, &format!(".{}", job.format.suffix()))?;
+    if let Some(index) = job.stream {
+        extract(&path, index, job.format, job.title.as_deref(), file.path())?;
+        if job.persian {
+            job.format.normalize(file.path())?;
+        }
+    } else {
+        file.write_all(subtitle::prepare(&path, job.persian)?.as_bytes())
+            .map_err(|err| format!("Couldn't write the subtitle: {err}"))?;
+    }
+    if let Some(stamp) = job.stamp {
+        stamp.check(&path)?;
+    }
+    publish(file, &output)?;
+    Ok(output)
+}
+
+fn extract(
+    path: &Path,
+    index: u32,
+    format: TrackFormat,
+    title: Option<&str>,
+    output: &Path,
+) -> Result<(), String> {
+    let mut cmd = tool("ffmpeg");
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-xerror",
+        "-y",
+        "-abort_on",
+        "empty_output",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+    ])
+    .arg(path)
+    .args([
+        "-map",
+        &format!("0:{index}"),
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-c",
+        if format == TrackFormat::TimedText {
+            "subrip"
+        } else {
+            "copy"
+        },
+    ]);
+    if matches!(format, TrackFormat::Audio | TrackFormat::OtherSubtitle) {
+        cmd.args(["-map_metadata:s:0", &format!("0:s:{index}")]);
+        if let Some(title) = title {
+            cmd.args(["-metadata:s:0", &format!("title={title}")]);
+        }
+    }
+    let result = cmd
+        .args(["-f", format.muxer()])
+        .arg(output)
+        .output()
+        .map_err(|err| launch_error("ffmpeg", err))?;
+    checked_output(result, "Couldn't export the track")?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -279,6 +468,8 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
     let mut prepared_subs = Vec::new();
     let mut titles = Vec::new();
     let mut new_subs = Vec::new();
+    let mut normalized = Vec::new();
+    let mut input = 1;
     let mut cmd = tool("ffmpeg");
     cmd.args([
         "-hide_banner",
@@ -297,17 +488,41 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
     .arg(&movie);
 
     let mut maps = Vec::new();
-    let map = |maps: &mut Vec<String>, titles: &mut Vec<_>, input: usize, track: &Track| {
+    let map = |maps: &mut Vec<_>, titles: &mut Vec<_>, input: usize, track: &Track| {
         if let Some(title) = &track.title {
             titles.push((maps.len(), title.clone()));
         }
-        maps.push(format!("{input}:{}", track.index));
+        maps.push((input, track.index));
     };
     for track in &job.keep {
-        map(&mut maps, &mut titles, 0, track);
+        if let Some(edit) = &track.normalization {
+            let file = Builder::new()
+                .suffix(&format!(".{}", edit.format.suffix()))
+                .tempfile()
+                .map_err(|err| format!("Couldn't stage the subtitle: {err}"))?;
+            extract(&movie, track.index, edit.format, None, file.path())?;
+            edit.format.normalize(file.path())?;
+            cmd.args([
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                edit.format.muxer(),
+                "-i",
+            ])
+            .arg(file.path());
+            let index = maps.len();
+            normalized.push((index, track.index, edit));
+            if let Some(title) = &track.title {
+                titles.push((index, title.clone()));
+            }
+            maps.push((input, 0));
+            input += 1;
+            prepared_subs.push(file);
+        } else {
+            map(&mut maps, &mut titles, 0, track);
+        }
     }
-    for (offset, addition) in job.additions.iter().enumerate() {
-        let input = offset + 1;
+    for addition in &job.additions {
         match addition {
             Addition::Audio { path, keep } => {
                 cmd.args(["-protocol_whitelist", "file", "-i"])
@@ -342,18 +557,34 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
                     &Track {
                         index: 0,
                         title: Some(title.clone()),
+                        normalization: None,
                     },
                 );
                 prepared_subs.push(prepared);
             }
         }
+        input += 1;
     }
     if maps.is_empty() {
         return Err("There are no tracks to save.".into());
     }
     let expected_tracks = maps.len();
-    for map in maps {
-        cmd.args(["-map", &map]);
+    for (index, (input, stream)) in maps.into_iter().enumerate() {
+        cmd.arg("-map").arg(format!("{input}:{stream}"));
+        if !normalized.is_empty() {
+            // An explicit stream metadata map turns off FFmpeg's implicit ones.
+            let (input, stream) = normalized
+                .iter()
+                .find(|(output, _, _)| *output == index)
+                .map(|(_, original, edit)| {
+                    cmd.arg(format!("-disposition:{index}"))
+                        .arg(&edit.disposition);
+                    (0, *original)
+                })
+                .unwrap_or((input, stream));
+            cmd.arg(format!("-map_metadata:s:{index}"))
+                .arg(format!("{input}:s:{stream}"));
+        }
     }
     for (index, title) in titles {
         cmd.arg(format!("-metadata:s:{index}"))
@@ -364,6 +595,11 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
         }
     }
     cmd.args(["-map_metadata", "0", "-map_chapters", "0", "-c", "copy"]);
+    for (index, _, edit) in normalized {
+        if edit.format == TrackFormat::TimedText {
+            cmd.arg(format!("-c:{index}")).arg("mov_text");
+        }
+    }
     let subtitle_codec = match job.container {
         Container::Mp4 | Container::Mov => Some("mov_text"),
         Container::WebM => Some("webvtt"),
@@ -449,16 +685,6 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
         probe,
         stamp,
     })
-}
-
-pub fn normalize_file(input: &Path, output: &Path) -> Result<PathBuf, String> {
-    let output = local_path(output)?;
-    ensure_new(&output)?;
-    let mut file = staged_file(&output, ".srt")?;
-    file.write_all(subtitle::prepare(input, true)?.as_bytes())
-        .map_err(|err| format!("Couldn't write the normalized subtitle: {err}"))?;
-    publish(file, &output)?;
-    Ok(output)
 }
 
 fn local_path(path: &Path) -> Result<PathBuf, String> {

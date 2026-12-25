@@ -12,7 +12,9 @@ use std::sync::{
 use std::thread;
 
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, ScrollArea, Ui, Vec2};
-use media::{Addition, Container, Export, SavedMovie, Stamp, Stream, Track};
+use media::{
+    Addition, Container, Export, SavedMovie, Stamp, Stream, Track, TrackExport, TrackFormat,
+};
 use rfd::FileDialog;
 
 const BG: Color32 = Color32::from_rgb(16, 19, 25);
@@ -31,7 +33,7 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([820.0, 700.0])
                 .with_min_inner_size([520.0, 420.0])
-                .with_app_id("muxify")
+                .with_app_id("com.arazgray.muxify")
                 .with_icon(Arc::clone(&icon)),
             ..Default::default()
         },
@@ -84,6 +86,7 @@ struct App {
     task: Option<Task>,
     notice: Option<(bool, String)>,
     confirm_save: bool,
+    about: bool,
 }
 
 struct Movie {
@@ -116,6 +119,7 @@ struct EditableTrack {
     stream: Stream,
     title: String,
     removed: bool,
+    persian: bool,
 }
 
 impl EditableTrack {
@@ -124,6 +128,7 @@ impl EditableTrack {
             title: stream.player_title().into(),
             stream,
             removed: false,
+            persian: false,
         }
     }
 
@@ -132,7 +137,19 @@ impl EditableTrack {
             index: self.stream.index,
             title: (self.title.trim() != self.stream.player_title())
                 .then(|| self.title.trim().into()),
+            normalization: self.persian.then(|| self.stream.normalization()),
         })
+    }
+
+    fn extract(&self, path: &Path, stamp: Option<Stamp>) -> TrackExport {
+        TrackExport {
+            path: path.to_owned(),
+            stream: Some(self.stream.index),
+            stamp,
+            format: self.stream.track_format(),
+            title: Some(self.title.trim().into()),
+            persian: self.persian,
+        }
     }
 }
 
@@ -203,6 +220,9 @@ impl eframe::App for App {
         if self.confirm_save {
             self.confirm_replace(ctx);
         }
+        if self.about {
+            self.about_panel(ctx);
+        }
     }
 }
 
@@ -214,12 +234,8 @@ impl App {
             }
             ui.label(RichText::new("Muxify").size(20.0).strong().color(ACCENT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(self.task.is_none(), egui::Button::new("Normalize SRT…"))
-                    .on_hover_text("Save a standalone Persian-normalized copy of an SRT file")
-                    .clicked()
-                {
-                    self.normalize_srt(ui.ctx());
+                if ui.button("About").clicked() {
+                    self.about = true;
                 }
             });
         });
@@ -227,6 +243,29 @@ impl App {
         ui.label(muted(
             "Add or remove audio and subtitles. Keep the original video and audio quality.",
         ));
+    }
+
+    fn about_panel(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("about muxify")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.horizontal(|ui| {
+                if let Some(logo) = &self.logo {
+                    ui.image((logo.id(), Vec2::splat(48.0)));
+                }
+                ui.heading(concat!("Muxify ", env!("CARGO_PKG_VERSION")));
+            });
+            ui.label(concat!("By ", env!("CARGO_PKG_AUTHORS")));
+            ui.hyperlink_to(env!("CARGO_PKG_HOMEPAGE"), env!("CARGO_PKG_HOMEPAGE"));
+            ui.hyperlink_to(
+                concat!(env!("CARGO_PKG_LICENSE"), " License"),
+                "https://github.com/arazgray/Muxify/blob/main/LICENSE",
+            );
+            close = ui.button("Close").clicked();
+        });
+        if close || modal.should_close() {
+            self.about = false;
+        }
     }
 
     fn movie_panel(&mut self, ui: &mut Ui) {
@@ -258,6 +297,7 @@ impl App {
 
     fn track_panel(&mut self, ui: &mut Ui, title: &str, audio: bool) {
         let container = self.movie.as_ref().expect("movie loaded").container;
+        let mut extract = None;
         panel().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).size(17.0).strong());
@@ -291,15 +331,19 @@ impl App {
             {
                 empty = false;
                 ui.push_id(("original", track.stream.index), |ui| {
-                    track_row().show(ui, |ui| edit_track(ui, track, container.supports_titles()));
+                    track_row().show(ui, |ui| {
+                        if edit_track(ui, track, container.supports_titles()) {
+                            extract = Some(track.extract(&movie.info.path, Some(movie.info.stamp)));
+                        }
+                    });
                 });
             }
             if audio {
                 empty &= self.audio.is_empty();
-                self.added_audio(ui, container.supports_titles());
+                self.added_audio(ui, container.supports_titles(), &mut extract);
             } else {
                 empty &= self.subs.is_empty();
-                self.added_subtitles(ui);
+                self.added_subtitles(ui, &mut extract);
             }
             if empty {
                 ui.label(muted(if audio {
@@ -309,31 +353,44 @@ impl App {
                 }));
             }
         });
+        if let Some(job) = extract {
+            self.export_one(ui.ctx(), job);
+        }
     }
 
-    fn added_audio(&mut self, ui: &mut Ui, titles: bool) {
+    fn added_audio(&mut self, ui: &mut Ui, titles: bool, extract: &mut Option<TrackExport>) {
         for (i, item) in self.audio.iter_mut().enumerate() {
             ui.push_id(("audio", i), |ui| {
                 track_row().show(ui, |ui| {
                     file_row(ui, "ADDED AUDIO", &item.path);
                     for track in &mut item.tracks {
-                        ui.push_id(track.stream.index, |ui| edit_track(ui, track, titles));
+                        ui.push_id(track.stream.index, |ui| {
+                            if edit_track(ui, track, titles) {
+                                *extract = Some(track.extract(&item.path, None));
+                            }
+                        });
                     }
                 });
             });
         }
     }
 
-    fn added_subtitles(&mut self, ui: &mut Ui) {
+    fn added_subtitles(&mut self, ui: &mut Ui, extract: &mut Option<TrackExport>) {
         for (i, item) in self.subs.iter_mut().enumerate() {
             ui.push_id(("srt", i), |ui| {
                 track_row().show(ui, |ui| {
                     file_row(ui, "ADDED SRT", &item.path);
-                    title_row(ui, &mut item.title, &mut item.removed, true);
-                    if !item.removed {
-                        ui.checkbox(&mut item.persian, "Normalize Persian text").on_hover_text(
-                            "Converts Arabic yeh, kaf, and digits to Persian forms. Timecodes stay unchanged.",
-                        );
+                    let export = title_row(ui, &mut item.title, &mut item.removed, true);
+                    normalize_check(ui, &mut item.persian, TrackFormat::SubRip);
+                    if export {
+                        *extract = Some(TrackExport {
+                            path: item.path.clone(),
+                            stream: None,
+                            stamp: None,
+                            format: TrackFormat::SubRip,
+                            title: None,
+                            persian: item.persian,
+                        });
                     }
                 });
             });
@@ -473,25 +530,28 @@ impl App {
         }
     }
 
-    fn normalize_srt(&mut self, ctx: &egui::Context) {
-        let Some(input) = FileDialog::new()
-            .set_title("Choose a Persian SRT")
-            .add_filter("SubRip subtitles", &["srt"])
-            .pick_file()
-        else {
-            return;
-        };
+    fn export_one(&mut self, ctx: &egui::Context, job: TrackExport) {
+        let marker = job
+            .stream
+            .map(|index| format!("track-{index}"))
+            .unwrap_or_else(|| {
+                if job.persian {
+                    "persian".into()
+                } else {
+                    "copy".into()
+                }
+            });
         let Some(output) = choose_output(
-            &input,
-            "Save normalized subtitle",
-            "SubRip subtitles",
-            "persian",
-            "srt",
+            &job.path,
+            "Export track",
+            job.format.description(),
+            &marker,
+            job.format.suffix(),
         ) else {
             return;
         };
-        self.start(ctx, "Normalizing subtitle…", None, move |_| {
-            media::normalize_file(&input, &output).map(Done::Saved)
+        self.start(ctx, "Exporting track…", None, move |_| {
+            media::export_track(job, &output).map(Done::Saved)
         });
     }
 
@@ -696,7 +756,7 @@ fn file_row(ui: &mut Ui, badge: &str, path: &Path) {
     });
 }
 
-fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) {
+fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) -> bool {
     let stream = &track.stream;
     let mut details = vec![format!("#{}", stream.index)];
     if !stream.codec_name.is_empty() {
@@ -715,10 +775,27 @@ fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) {
         details.push("forced".into());
     }
     ui.label(muted(details.join("  ·  ")));
-    title_row(ui, &mut track.title, &mut track.removed, titles);
+    let export = title_row(ui, &mut track.title, &mut track.removed, titles);
+    if track.stream.codec_type == "subtitle" {
+        normalize_check(ui, &mut track.persian, track.stream.track_format());
+    }
+    export
 }
 
-fn title_row(ui: &mut Ui, title: &mut String, removed: &mut bool, titles: bool) {
+fn normalize_check(ui: &mut Ui, persian: &mut bool, format: TrackFormat) {
+    ui.add_enabled(
+        format.editable_text(),
+        egui::Checkbox::new(persian, "Normalize Persian text"),
+    )
+    .on_hover_text(if format == TrackFormat::TimedText {
+        "Normalize on save or export. Some timed-text styling may change."
+    } else {
+        "Convert Arabic yeh, kaf, and digits to Persian forms on save or export."
+    })
+    .on_disabled_hover_text("This subtitle format doesn't contain supported editable text.");
+}
+
+fn title_row(ui: &mut Ui, title: &mut String, removed: &mut bool, titles: bool) -> bool {
     ui.horizontal(|ui| {
         if ui
             .button(if *removed { "Restore" } else { "Remove" })
@@ -726,6 +803,10 @@ fn title_row(ui: &mut Ui, title: &mut String, removed: &mut bool, titles: bool) 
         {
             *removed = !*removed;
         }
+        let export = ui
+            .button("Export…")
+            .on_hover_text("Save just this track to a separate file")
+            .clicked();
         if *removed {
             ui.label(muted("Won’t be saved"));
         } else {
@@ -738,7 +819,9 @@ fn title_row(ui: &mut Ui, title: &mut String, removed: &mut bool, titles: bool) 
             .on_hover_text("Track name shown in players that display track titles")
             .on_disabled_hover_text("MPEG-TS doesn’t support individual track titles");
         }
-    });
+        export
+    })
+    .inner
 }
 
 fn movie_details(movie: &Movie) -> String {

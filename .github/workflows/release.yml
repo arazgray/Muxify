@@ -40,10 +40,11 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg rpm libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev
+          sudo apt-get install -y ffmpeg rpm desktop-file-utils libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev
       - name: Test and package Linux
         if: matrix.platform == 'linux'
         run: |
+          desktop-file-validate packaging/com.arazgray.muxify.desktop
           cargo test --release --locked
           cargo build --release --locked
           bash packaging/linux.sh "$MUXIFY_VERSION" target/release/muxify dist
@@ -63,7 +64,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mkdir dist
           Copy-Item target/release/muxify.exe dist/Muxify.exe
-          Compress-Archive -Path dist/Muxify.exe,README.md -DestinationPath "dist/Muxify-$env:MUXIFY_VERSION-windows-x86_64.zip"
+          $metadata = (Get-Item dist/Muxify.exe).VersionInfo
+          if ($metadata.CompanyName -ne "Araz Gray" -or $metadata.Comments -notlike "*MIT License*https://arazgray.com*") {
+            throw "Windows application metadata is missing"
+          }
+          Compress-Archive -Path dist/Muxify.exe,README.md,LICENSE -DestinationPath "dist/Muxify-$env:MUXIFY_VERSION-windows-x86_64.zip"
           Remove-Item dist/Muxify.exe
       - uses: actions/upload-artifact@v7
         with:

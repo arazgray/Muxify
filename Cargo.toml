@@ -1,9 +1,12 @@
 [package]
 name = "muxify"
-version = "0.2.1"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A desktop tool for editing movie tracks without re-encoding"
+authors = ["Araz Gray"]
+homepage = "https://arazgray.com"
+license = "MIT"
 repository = "https://github.com/arazgray/Muxify"
 
 [dependencies]

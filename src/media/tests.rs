@@ -44,13 +44,18 @@ fn packet_hashes(dir: &Path, file: &str, stream: &str) -> Vec<u8> {
 }
 
 fn select(index: u32) -> Track {
-    Track { index, title: None }
+    Track {
+        index,
+        title: None,
+        normalization: None,
+    }
 }
 
 fn named(index: u32, title: &str) -> Track {
     Track {
         index,
         title: Some(title.into()),
+        normalization: None,
     }
 }
 
@@ -230,6 +235,26 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
         fs::read_to_string(dir.join("new.srt")).unwrap(),
         format!("{srt}يك ٤٥٦\n")
     );
+    let extracted = dir.join("audio.mka");
+    export_track(
+        TrackExport {
+            path: output,
+            stream: Some(1),
+            stamp: None,
+            format: TrackFormat::Audio,
+            title: Some("Exported audio".into()),
+            persian: false,
+        },
+        &extracted,
+    )
+    .unwrap();
+    let tracks = probe(&extracted).unwrap().streams;
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].player_title(), "Exported audio");
+    assert_eq!(
+        packet_hashes(dir, "new movie.mkv", "a:0"),
+        packet_hashes(dir, "audio.mka", "a:0")
+    );
 
     let failed = dir.join("failed.mkv");
     let movie = dir.join("source movie.mkv");
@@ -289,7 +314,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
             keep: vec![select(0), named(1, "Original audio")],
             additions: vec![Addition::Subtitle {
                 path: sub,
-                persian: true,
+                persian: false,
                 title: "Persian".into(),
             }],
             output: output.clone(),
@@ -307,11 +332,67 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
             packet_hashes(dir, "copy.mp4", stream)
         );
     }
+    let extracted = dir.join("track.srt");
+    export_track(
+        TrackExport {
+            path: output.clone(),
+            stream: Some(2),
+            stamp: Some(saved.stamp),
+            format: TrackFormat::TimedText,
+            title: None,
+            persian: true,
+        },
+        &extracted,
+    )
+    .unwrap();
+    assert!(
+        fs::read_to_string(extracted)
+            .unwrap()
+            .contains("00:00:00,100 --> 00:00:00,800\nیک ۴۵۶")
+    );
+    let normalized = export(
+        Export {
+            movie: output,
+            source: saved.stamp,
+            container: Container::Mp4,
+            keep: vec![
+                select(0),
+                select(1),
+                Track {
+                    index: 2,
+                    title: None,
+                    normalization: Some(saved.probe.streams[2].normalization()),
+                },
+            ],
+            additions: vec![],
+            output: dir.join("normalized.mp4"),
+            replace: false,
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(normalized.probe.streams[1].player_title(), "Original audio");
+    assert_eq!(normalized.probe.streams[2].player_title(), "Persian");
+    assert_eq!(normalized.probe.streams[2].codec_name, "mov_text");
     let srt = ffmpeg(
         dir,
-        &["-i", "copy.mp4", "-map", "0:s:0", "-f", "srt", "pipe:1"],
+        &[
+            "-i",
+            "normalized.mp4",
+            "-map",
+            "0:s:0",
+            "-f",
+            "srt",
+            "pipe:1",
+        ],
     );
     assert!(String::from_utf8_lossy(&srt).contains("00:00:00,100 --> 00:00:00,800\nیک ۴۵۶"));
+    for stream in ["v:0", "a:0"] {
+        assert_eq!(
+            packet_hashes(dir, "original.mp4", stream),
+            packet_hashes(dir, "normalized.mp4", stream)
+        );
+    }
     stamp.check(&movie).unwrap();
 
     let original = fs::read(&movie).unwrap();
@@ -334,18 +415,202 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
 }
 
 #[test]
-fn standalone_normalization_never_overwrites() {
+fn sidecar_export_never_overwrites() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in.srt");
     let output = dir.path().join("out.srt");
     let original = "1\n00:00:00,000 --> 00:00:01,000\nيك 456\n";
     fs::write(&input, original).unwrap();
-    assert!(normalize_file(&input, &input).is_err());
-    normalize_file(&input, &output).unwrap();
-    assert!(normalize_file(&input, &output).is_err());
+    let extract = || TrackExport {
+        path: input.clone(),
+        stream: None,
+        stamp: None,
+        format: TrackFormat::SubRip,
+        title: None,
+        persian: true,
+    };
+    assert!(export_track(extract(), &input).is_err());
+    export_track(extract(), &output).unwrap();
+    assert!(export_track(extract(), &output).is_err());
     assert_eq!(fs::read_to_string(input).unwrap(), original);
     assert_eq!(
         fs::read_to_string(output).unwrap(),
         "1\n00:00:00,000 --> 00:00:01,000\nیک ۴۵۶\n"
     );
+}
+
+#[test]
+fn normalizes_embedded_ass_and_subrip_in_place_in_the_track_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    fs::write(dir.join("styled.ass"), concat!(
+        "[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\n",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n",
+        "Style: Style456,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,1,2,10,10,10,1\n",
+        "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n",
+        "Dialogue: 0,0:00:00.10,0:00:00.80,Style456,,0,0,0,,{\\an7}يك 456\n",
+    )).unwrap();
+    fs::write(
+        dir.join("plain.srt"),
+        "1\n00:00:00,100 --> 00:00:00,800\nيك ٤٥٦\n",
+    )
+    .unwrap();
+    ffmpeg(
+        dir,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=64x64:rate=8:d=1",
+            "-i",
+            "styled.ass",
+            "-i",
+            "plain.srt",
+            "-map",
+            "0:v",
+            "-map",
+            "1:s",
+            "-map",
+            "2:s",
+            "-c:v",
+            "ffv1",
+            "-c:s",
+            "copy",
+            "-metadata:s:s:0",
+            "language=fas",
+            "-disposition:s:0",
+            "forced+default",
+            "text.mkv",
+        ],
+    );
+    let movie = dir.join("text.mkv");
+    let source = probe(&movie).unwrap();
+    let keep = source
+        .streams
+        .iter()
+        .map(|stream| Track {
+            index: stream.index,
+            title: None,
+            normalization: (stream.codec_type == "subtitle").then(|| stream.normalization()),
+        })
+        .collect();
+    let saved = export(
+        Export {
+            source: Stamp::read(&movie).unwrap(),
+            movie,
+            container: Container::Mkv,
+            keep,
+            additions: vec![],
+            output: dir.join("edited.mkv"),
+            replace: false,
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(saved.probe.streams[1].tag("language"), Some("fas"));
+    assert!(saved.probe.streams[1].flag("forced"));
+    assert!(saved.probe.streams[1].flag("default"));
+    assert_eq!(saved.probe.streams[2].codec_name, "subrip");
+    let ass = ffmpeg(
+        dir,
+        &[
+            "-i",
+            "edited.mkv",
+            "-map",
+            "0:s:0",
+            "-c",
+            "copy",
+            "-f",
+            "ass",
+            "pipe:1",
+        ],
+    );
+    assert!(
+        String::from_utf8_lossy(&ass)
+            .contains("0:00:00.10,0:00:00.80,Style456,,0,0,0,,{\\an7}یک ۴۵۶")
+    );
+    let srt = ffmpeg(
+        dir,
+        &[
+            "-i",
+            "edited.mkv",
+            "-map",
+            "0:s:1",
+            "-c",
+            "copy",
+            "-f",
+            "srt",
+            "pipe:1",
+        ],
+    );
+    assert!(String::from_utf8_lossy(&srt).contains("00:00:00,100 --> 00:00:00,800\nیک ۴۵۶"));
+}
+
+#[test]
+fn normalizes_embedded_webvtt_without_converting_the_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    fs::write(
+        dir.join("cue.vtt"),
+        "WEBVTT\n\n00:00.100 --> 00:00.800\nيك 456\n",
+    )
+    .unwrap();
+    ffmpeg(
+        dir,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=64x64:rate=8:d=1",
+            "-i",
+            "cue.vtt",
+            "-c:v",
+            "libvpx-vp9",
+            "-c:s",
+            "copy",
+            "original.webm",
+        ],
+    );
+    let movie = dir.join("original.webm");
+    let probe = probe(&movie).unwrap();
+    let saved = export(
+        Export {
+            source: Stamp::read(&movie).unwrap(),
+            movie,
+            container: Container::WebM,
+            keep: vec![
+                select(0),
+                Track {
+                    index: 1,
+                    title: None,
+                    normalization: Some(probe.streams[1].normalization()),
+                },
+            ],
+            additions: vec![],
+            output: dir.join("normalized.webm"),
+            replace: false,
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(saved.probe.streams[1].codec_name, "webvtt");
+    assert_eq!(
+        packet_hashes(dir, "original.webm", "v:0"),
+        packet_hashes(dir, "normalized.webm", "v:0")
+    );
+    let vtt = ffmpeg(
+        dir,
+        &[
+            "-i",
+            "normalized.webm",
+            "-map",
+            "0:s:0",
+            "-c",
+            "copy",
+            "-f",
+            "webvtt",
+            "pipe:1",
+        ],
+    );
+    assert!(String::from_utf8_lossy(&vtt).contains("00:00.100 --> 00:00.800\nیک ۴۵۶"));
 }

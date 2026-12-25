@@ -20,25 +20,30 @@ for size in 16 32 128 256 512; do
         --out "$tmp/Muxify.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil --convert icns "$tmp/Muxify.iconset" --output "$app/Contents/Resources/Muxify.icns"
-cp README.md "$app/Contents/Resources/"
+cp README.md LICENSE "$app/Contents/Resources/"
 cat >"$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>muxify</string>
-    <key>CFBundleIdentifier</key><string>com.github.arazgray.muxify</string>
+    <key>CFBundleIdentifier</key><string>com.arazgray.muxify</string>
     <key>CFBundleName</key><string>Muxify</string>
     <key>CFBundleDisplayName</key><string>Muxify</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>CFBundleIconFile</key><string>Muxify.icns</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Araz Gray</string>
+    <key>MuxifyAuthor</key><string>Araz Gray</string>
+    <key>MuxifyWebsite</key><string>https://arazgray.com</string>
+    <key>MuxifyLicense</key><string>MIT</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 EOF
+plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify "$app"
 ditto -c -k --keepParent "$app" "$dist/Muxify-$version-macos-universal.zip"

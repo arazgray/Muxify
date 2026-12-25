@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.arazgray.muxify</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Muxify</name>
+  <summary>Edit audio and subtitle tracks without re-encoding video or audio</summary>
+  <description>
+    <p>Muxify adds, removes, renames, and exports movie tracks. It saves to the original container and processes files locally.</p>
+    <p>Normalize Arabic letters and digits to their Persian forms in supported text subtitles without changing cue timings.</p>
+  </description>
+  <developer id="com.arazgray">
+    <name>Araz Gray</name>
+  </developer>
+  <url type="homepage">https://arazgray.com</url>
+  <url type="vcs-browser">https://github.com/arazgray/Muxify</url>
+  <url type="bugtracker">https://github.com/arazgray/Muxify/issues</url>
+  <launchable type="desktop-id">com.arazgray.muxify.desktop</launchable>
+  <provides>
+    <binary>muxify</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-25">
+      <url>https://github.com/arazgray/Muxify/releases/tag/v1.0.0</url>
+    </release>
+  </releases>
+</component>

@@ -6,4 +6,4 @@ Icon=muxify
 Type=Application
 Terminal=false
 Categories=AudioVideo;Video;
-StartupWMClass=muxify
+StartupWMClass=com.arazgray.muxify

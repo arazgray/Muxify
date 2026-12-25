@@ -34,42 +34,48 @@ pub fn prepare(path: &Path, persian: bool) -> Result<String, String> {
     })
 }
 
+fn timestamp(text: &str) -> bool {
+    let Some((clock, fraction)) = text.split_once([',', '.']) else {
+        return false;
+    };
+    let digits = |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+    let parts = clock.split(':');
+    (2..=3).contains(&parts.clone().count()) && parts.into_iter().all(digits) && digits(fraction)
+}
+
 fn is_timing_line(line: &str) -> bool {
-    fn timestamp(text: &str) -> bool {
-        fn digits(value: &str) -> bool {
-            !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
-        }
-        let Some((hours, rest)) = text.split_once(':') else {
-            return false;
-        };
-        let Some((minutes, rest)) = rest.split_once(':') else {
-            return false;
-        };
-        let Some((seconds, millis)) = rest.split_once([',', '.']) else {
-            return false;
-        };
-        digits(hours) && digits(minutes) && digits(seconds) && digits(millis)
-    }
     line.split_once("-->").is_some_and(|(start, end)| {
         timestamp(start.trim()) && end.split_whitespace().next().is_some_and(timestamp)
     })
 }
 
-fn normalize(text: &str) -> String {
+pub fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut lines = text.split_inclusive('\n').peekable();
+    let webvtt = text.starts_with("WEBVTT");
+    let mut skip_block = webvtt; // WebVTT header
     let mut in_cue = false;
     while let Some(line) = lines.next() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             in_cue = false;
+            skip_block = false;
+        } else if skip_block
+            || (webvtt
+                && !in_cue
+                && matches!(
+                    trimmed.split_whitespace().next(),
+                    Some("NOTE" | "STYLE" | "REGION")
+                ))
+        {
+            skip_block = true;
         } else if is_timing_line(trimmed) {
             in_cue = true;
         } else if in_cue
             && !(trimmed.bytes().all(|byte| byte.is_ascii_digit())
                 && lines.peek().is_some_and(|next| is_timing_line(next)))
         {
-            normalize_cue_line(line, &mut out);
+            normalize_cue_line(line, &mut out, false);
             continue;
         }
         out.push_str(line);
@@ -77,17 +83,34 @@ fn normalize(text: &str) -> String {
     out
 }
 
-fn normalize_cue_line(mut line: &str, out: &mut String) {
+/// FFmpeg emits ASS events with Text as the tenth field. Only that field
+/// contains dialogue; the others include style, timing, and margins.
+pub fn normalize_ass(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let dialogue = line.strip_prefix("Dialogue:");
+        if let Some(text) = dialogue.and_then(|body| body.splitn(10, ',').nth(9)) {
+            out.push_str(&line[..line.len() - text.len()]);
+            normalize_cue_line(text, &mut out, true);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn normalize_cue_line(mut line: &str, out: &mut String, ass: bool) {
     const DIGITS: [char; 10] = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+    let mut drawing = false;
     while !line.is_empty() {
         // Leave inline formatting and HTML entities such as &#160; intact.
-        let markup_end = if line.starts_with('<')
-            && line
-                .as_bytes()
-                .get(1)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/')
-        {
-            line.find('>')
+        let markup_end = if line.starts_with('<') {
+            line.find('>').filter(|&end| {
+                line.as_bytes()
+                    .get(1)
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/')
+                    || timestamp(&line[1..end])
+            })
         } else if line.starts_with("{\\") {
             line.find('}')
         } else if line.starts_with('&') {
@@ -101,17 +124,31 @@ fn normalize_cue_line(mut line: &str, out: &mut String) {
             None
         };
         if let Some(end) = markup_end {
+            if ass && line.starts_with("{\\") {
+                for tag in line[1..end].split('\\') {
+                    if let Some(value) = tag
+                        .strip_prefix('p')
+                        .and_then(|value| value.trim().parse::<u32>().ok())
+                    {
+                        drawing = value != 0;
+                    }
+                }
+            }
             out.push_str(&line[..=end]);
             line = &line[end + 1..];
             continue;
         }
         let ch = line.chars().next().unwrap();
-        out.push(match ch {
-            'ي' | 'ى' => 'ی',
-            'ك' => 'ک',
-            '0'..='9' => DIGITS[(ch as u32 - '0' as u32) as usize],
-            '٠'..='٩' => DIGITS[(ch as u32 - '٠' as u32) as usize],
-            _ => ch,
+        out.push(if drawing {
+            ch
+        } else {
+            match ch {
+                'ي' | 'ى' => 'ی',
+                'ك' => 'ک',
+                '0'..='9' => DIGITS[(ch as u32 - '0' as u32) as usize],
+                '٠'..='٩' => DIGITS[(ch as u32 - '٠' as u32) as usize],
+                _ => ch,
+            }
         });
         line = &line[ch.len_utf8()..];
     }
@@ -127,6 +164,20 @@ mod tests {
         let after = "1\r\n00:00:01,456 --> 00:00:03,000 X1:42\r\n<font size=\"12\">یک ۴۵۶</font> &#160; ۴۵۶ {\\an8} می\r\n\r\n2\r\n00:00:03.000 --> 00:00:05.000\r\n۳";
         assert_eq!(normalize(before), after);
         assert_eq!(normalize(after), after);
+    }
+
+    #[test]
+    fn preserves_ass_styles_and_webvtt_timestamps() {
+        let ass = "[V4+ Styles]\nStyle: Style456,Arial,18\n[Events]\nDialogue: 0,0:00:01.23,0:00:02.45,Style456,Araz456,0,0,0,,{\\p1}m 0 0 l 40 50{\\p0\\an7}يك, 456\n";
+        assert_eq!(
+            normalize_ass(ass),
+            "[V4+ Styles]\nStyle: Style456,Arial,18\n[Events]\nDialogue: 0,0:00:01.23,0:00:02.45,Style456,Araz456,0,0,0,,{\\p1}m 0 0 l 40 50{\\p0\\an7}یک, ۴۵۶\n"
+        );
+        let vtt = "WEBVTT\n\ncue456\n00:01.456 --> 00:03.000 line:45%\n<00:01.456>يك 456\n";
+        assert_eq!(
+            normalize(vtt),
+            "WEBVTT\n\ncue456\n00:01.456 --> 00:03.000 line:45%\n<00:01.456>یک ۴۵۶\n"
+        );
     }
 
     #[test]
