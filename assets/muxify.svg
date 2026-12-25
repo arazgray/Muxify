@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Muxify</title>
+  <defs>
+    <linearGradient id="tile" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop stop-color="#243449"/>
+      <stop offset="1" stop-color="#111922"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="58" fill="url(#tile)" stroke="#3c5164" stroke-width="5"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="19">
+    <path d="M48 67h27c18 0 28 14 38 30l18 30" stroke="#a89ffa"/>
+    <path d="M48 189h27c18 0 28-14 38-30l18-30" stroke="#78a9f9"/>
+    <path d="M48 128h136" stroke="#71e4c1"/>
+  </g>
+  <path d="M175 102a6 6 0 0 1 9-5l33 26a6 6 0 0 1 0 10l-33 26a6 6 0 0 1-9-5z" fill="#71e4c1"/>
+</svg>

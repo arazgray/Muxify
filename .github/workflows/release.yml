@@ -1,0 +1,95 @@
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Package ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-22.04
+          - platform: macos
+            os: macos-15
+          - platform: windows
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo version $version"
+            exit 1
+          fi
+          echo "MUXIFY_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install Linux tools
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg rpm libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev
+      - name: Test and package Linux
+        if: matrix.platform == 'linux'
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+          bash packaging/linux.sh "$MUXIFY_VERSION" target/release/muxify dist
+      - name: Build and package macOS
+        if: matrix.platform == 'macos'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          bash packaging/macos.sh "$MUXIFY_VERSION" dist
+      - name: Build and package Windows
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir dist
+          Copy-Item target/release/muxify.exe dist/Muxify.exe
+          Compress-Archive -Path dist/Muxify.exe,README.md -DestinationPath "dist/Muxify-$env:MUXIFY_VERSION-windows-x86_64.zip"
+          Remove-Item dist/Muxify.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: muxify-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: muxify-*
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag --title "Muxify $GITHUB_REF_NAME" \
+            --notes-file "release-notes/$GITHUB_REF_NAME.md"

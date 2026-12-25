@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Muxify
+Comment=Add, remove, and rename movie tracks
+Exec=muxify
+Icon=muxify
+Type=Application
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=muxify
