@@ -56,7 +56,7 @@ fn packet_hashes(dir: &Path, file: &str, stream: &str) -> Vec<u8> {
 fn select(index: u32) -> Track {
     Track {
         index,
-        title: None,
+        metadata: TrackMetadata::default(),
         subtitle_edit: None,
     }
 }
@@ -64,7 +64,10 @@ fn select(index: u32) -> Track {
 fn named(index: u32, title: &str) -> Track {
     Track {
         index,
-        title: Some(title.into()),
+        metadata: TrackMetadata {
+            title: Some(title.into()),
+            ..TrackMetadata::default()
+        },
         subtitle_edit: None,
     }
 }
@@ -125,6 +128,8 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
             "title=Removed audio",
             "-metadata:s:a:1",
             "title=Kept audio",
+            "-disposition:a:1",
+            "comment",
             "-attach",
             "note.txt",
             "-metadata:s:t:0",
@@ -161,8 +166,23 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
         container: Container::Mkv,
         keep: vec![
             select(0),
-            named(2, "Renamed original audio"),
-            select(3),
+            Track {
+                metadata: TrackMetadata {
+                    title: Some("Renamed original audio".into()),
+                    language: Some("eng".into()),
+                    default: Some(true),
+                    ..TrackMetadata::default()
+                },
+                ..select(2)
+            },
+            Track {
+                metadata: TrackMetadata {
+                    language: Some("eng".into()),
+                    default: Some(false),
+                    ..TrackMetadata::default()
+                },
+                ..select(3)
+            },
             select(5),
         ],
         additions: vec![
@@ -173,7 +193,12 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
             Addition::Subtitle {
                 path: dir.join("new.srt"),
                 edits: PERSIAN,
-                title: "Persian subtitles".into(),
+                metadata: TrackMetadata {
+                    title: Some("Persian subtitles".into()),
+                    language: Some("fas".into()),
+                    default: Some(true),
+                    forced: Some(true),
+                },
             },
         ],
         output: output.clone(),
@@ -204,6 +229,19 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
         result.streams[1].tag("title"),
         Some("Renamed original audio")
     );
+    assert_eq!(result.streams[1].tag("language"), Some("eng"));
+    assert!(result.streams[1].flag("default"));
+    assert!(result.streams[1].flag("comment"));
+    let subtitles: Vec<_> = result
+        .streams
+        .iter()
+        .filter(|stream| stream.codec_type == "subtitle")
+        .collect();
+    assert_eq!(subtitles[0].tag("language"), Some("eng"));
+    assert!(!subtitles[0].flag("default"));
+    assert_eq!(subtitles[1].tag("language"), Some("fas"));
+    assert!(subtitles[1].flag("default"));
+    assert!(subtitles[1].flag("forced"));
     assert!(
         result
             .streams
@@ -252,7 +290,12 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
             stream: Some(1),
             stamp: None,
             format: TrackFormat::Audio,
-            title: Some("Exported audio".into()),
+            metadata: TrackMetadata {
+                title: Some("Exported audio".into()),
+                language: Some("deu".into()),
+                default: Some(false),
+                ..TrackMetadata::default()
+            },
             edits: Edits::default(),
         },
         &extracted,
@@ -261,6 +304,8 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
     let tracks = probe(&extracted).unwrap().streams;
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].player_title(), "Exported audio");
+    assert_eq!(tracks[0].tag("language"), Some("deu"));
+    assert!(!tracks[0].flag("default"));
     assert_eq!(
         packet_hashes(dir, "new movie.mkv", "a:0"),
         packet_hashes(dir, "audio.mka", "a:0")
@@ -325,7 +370,11 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
             additions: vec![Addition::Subtitle {
                 path: sub,
                 edits: Edits::default(),
-                title: "Persian".into(),
+                metadata: TrackMetadata {
+                    title: Some("Persian".into()),
+                    language: Some("fas".into()),
+                    ..TrackMetadata::default()
+                },
             }],
             output: output.clone(),
             replace: false,
@@ -335,6 +384,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
     .unwrap();
     assert_eq!(saved.probe.streams[1].player_title(), "Original audio");
     assert_eq!(saved.probe.streams[2].player_title(), "Persian");
+    assert_eq!(saved.probe.streams[2].tag("language"), Some("fas"));
     assert_eq!(saved.probe.streams[2].codec_name, "mov_text");
     for stream in ["v:0", "a:0"] {
         assert_eq!(
@@ -349,7 +399,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
             stream: Some(2),
             stamp: Some(saved.stamp),
             format: TrackFormat::TimedText,
-            title: None,
+            metadata: TrackMetadata::default(),
             edits: RTL_PERSIAN,
         },
         &extracted,
@@ -370,7 +420,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
                 select(1),
                 Track {
                     index: 2,
-                    title: None,
+                    metadata: TrackMetadata::default(),
                     subtitle_edit: Some(saved.probe.streams[2].subtitle_edit(RTL_PERSIAN)),
                 },
             ],
@@ -438,7 +488,7 @@ fn sidecar_export_never_overwrites() {
         stream: None,
         stamp: None,
         format: TrackFormat::SubRip,
-        title: None,
+        metadata: TrackMetadata::default(),
         edits: RTL_PERSIAN,
     };
     let (cues, ass) = preview_cues(&extract()).unwrap();
@@ -505,7 +555,10 @@ fn normalizes_embedded_ass_and_subrip_in_place_in_the_track_order() {
         .iter()
         .map(|stream| Track {
             index: stream.index,
-            title: None,
+            metadata: TrackMetadata {
+                forced: (stream.codec_name == "ass").then_some(false),
+                ..TrackMetadata::default()
+            },
             subtitle_edit: (stream.codec_type == "subtitle").then(|| stream.subtitle_edit(PERSIAN)),
         })
         .collect();
@@ -523,7 +576,7 @@ fn normalizes_embedded_ass_and_subrip_in_place_in_the_track_order() {
     )
     .unwrap();
     assert_eq!(saved.probe.streams[1].tag("language"), Some("fas"));
-    assert!(saved.probe.streams[1].flag("forced"));
+    assert!(!saved.probe.streams[1].flag("forced"));
     assert!(saved.probe.streams[1].flag("default"));
     assert_eq!(saved.probe.streams[2].codec_name, "subrip");
     let ass = ffmpeg(
@@ -597,7 +650,7 @@ fn normalizes_embedded_webvtt_without_converting_the_video() {
                 select(0),
                 Track {
                     index: 1,
-                    title: None,
+                    metadata: TrackMetadata::default(),
                     subtitle_edit: Some(probe.streams[1].subtitle_edit(PERSIAN)),
                 },
             ],

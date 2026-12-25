@@ -21,6 +21,9 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.1.0" date="2026-12-25">
+      <url>https://github.com/arazgray/Muxify/releases/tag/v1.1.0</url>
+    </release>
     <release version="1.0.0" date="2026-12-25">
       <url>https://github.com/arazgray/Muxify/releases/tag/v1.0.0</url>
     </release>

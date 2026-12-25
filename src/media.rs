@@ -124,6 +124,18 @@ impl Container {
     pub fn supports_titles(self) -> bool {
         self != Self::Ts
     }
+
+    pub fn supports_language(self) -> bool {
+        self != Self::Avi
+    }
+
+    pub fn supports_default(self) -> bool {
+        !matches!(self, Self::Avi | Self::Ts)
+    }
+
+    pub fn supports_forced(self) -> bool {
+        matches!(self, Self::Mkv | Self::WebM)
+    }
 }
 
 #[derive(Deserialize)]
@@ -238,8 +250,62 @@ pub struct Export {
 
 pub struct Track {
     pub index: u32,
-    pub title: Option<String>,
+    pub metadata: TrackMetadata,
     pub subtitle_edit: Option<SubtitleEdit>,
+}
+
+#[derive(Default)]
+pub struct TrackMetadata {
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub default: Option<bool>,
+    pub forced: Option<bool>,
+}
+
+impl TrackMetadata {
+    fn write_args(
+        &self,
+        cmd: &mut Command,
+        index: usize,
+        container: Container,
+        base_disposition: Option<&str>,
+    ) -> Result<(), String> {
+        let specifier = format!("-metadata:s:{index}");
+        if let Some(title) = &self.title {
+            cmd.arg(&specifier).arg(format!("title={title}"));
+            if container.is_quicktime() {
+                cmd.arg(&specifier).arg(format!("handler_name={title}"));
+            }
+        }
+        if let Some(code) = &self.language {
+            let code = code.trim().to_ascii_lowercase();
+            if !code.is_empty()
+                && (code.len() != 3 || !code.bytes().all(|ch| ch.is_ascii_lowercase()))
+            {
+                return Err(format!(
+                    "“{code}” isn't a three-letter language code. Use a code like eng or fas, or leave it blank."
+                ));
+            }
+            let code = match (container, code.as_str()) {
+                (Container::Mov, "fas") => "per", // QuickTime's legacy language table.
+                (_, "und") => "",
+                (_, code) => code,
+            };
+            cmd.arg(&specifier).arg(format!("language={code}"));
+        }
+        // Relative edits preserve existing commentary, accessibility, and other flags.
+        let mut flags = base_disposition.unwrap_or_default().to_owned();
+        for (flag, value) in [("default", self.default), ("forced", self.forced)] {
+            if let Some(value) = value {
+                flags.push(if value { '+' } else { '-' });
+                flags.push_str(flag);
+            }
+        }
+        if !flags.is_empty() {
+            cmd.arg(format!("-disposition:{index}")).arg(flags);
+        }
+        Ok(())
+    }
 }
 
 pub struct SubtitleEdit {
@@ -315,7 +381,7 @@ pub struct TrackExport {
     pub stream: Option<u32>, // None for an SRT sidecar.
     pub stamp: Option<Stamp>,
     pub format: TrackFormat,
-    pub title: Option<String>,
+    pub metadata: TrackMetadata,
     pub edits: Edits,
 }
 
@@ -328,7 +394,7 @@ pub fn export_track(job: TrackExport, output: &Path) -> Result<PathBuf, String> 
     }
     let mut file = staged_file(&output, &format!(".{}", job.format.suffix()))?;
     if let Some(index) = job.stream {
-        extract(&path, index, job.format, job.title.as_deref(), file.path())?;
+        extract(&path, index, job.format, Some(&job.metadata), file.path())?;
         if job.edits != Edits::default() {
             job.format.apply(file.path(), job.edits)?;
         }
@@ -377,7 +443,7 @@ fn extract(
     path: &Path,
     index: u32,
     format: TrackFormat,
-    title: Option<&str>,
+    metadata: Option<&TrackMetadata>,
     output: &Path,
 ) -> Result<(), String> {
     let mut cmd = tool("ffmpeg");
@@ -411,8 +477,8 @@ fn extract(
     ]);
     if matches!(format, TrackFormat::Audio | TrackFormat::OtherSubtitle) {
         cmd.args(["-map_metadata:s:0", &format!("0:s:{index}")]);
-        if let Some(title) = title {
-            cmd.args(["-metadata:s:0", &format!("title={title}")]);
+        if let Some(metadata) = metadata {
+            metadata.write_args(&mut cmd, 0, Container::Mkv, None)?;
         }
     }
     let result = cmd
@@ -474,8 +540,17 @@ pub enum Addition {
     Subtitle {
         path: PathBuf,
         edits: Edits,
-        title: String,
+        metadata: TrackMetadata,
     },
+}
+
+struct MappedTrack<'a> {
+    input: usize,
+    stream: u32,
+    metadata: &'a TrackMetadata,
+    // A text edit creates a new input but keeps the original metadata and flags.
+    edited: Option<(u32, &'a SubtitleEdit)>,
+    sidecar: bool,
 }
 
 pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, String> {
@@ -493,9 +568,6 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
     };
     let temporary = staged_file(&output, &format!(".{}", job.container.extension(&movie)))?;
     let mut prepared_subs = Vec::new();
-    let mut titles = Vec::new();
-    let mut new_subs = Vec::new();
-    let mut normalized = Vec::new();
     let mut input = 1;
     let mut cmd = tool("ffmpeg");
     cmd.args([
@@ -515,12 +587,6 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
     .arg(&movie);
 
     let mut maps = Vec::new();
-    let map = |maps: &mut Vec<_>, titles: &mut Vec<_>, input: usize, track: &Track| {
-        if let Some(title) = &track.title {
-            titles.push((maps.len(), title.clone()));
-        }
-        maps.push((input, track.index));
-    };
     for track in &job.keep {
         if let Some(edit) = &track.subtitle_edit {
             let file = Builder::new()
@@ -537,16 +603,23 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
                 "-i",
             ])
             .arg(file.path());
-            let index = maps.len();
-            normalized.push((index, track.index, edit));
-            if let Some(title) = &track.title {
-                titles.push((index, title.clone()));
-            }
-            maps.push((input, 0));
+            maps.push(MappedTrack {
+                input,
+                stream: 0,
+                metadata: &track.metadata,
+                edited: Some((track.index, edit)),
+                sidecar: false,
+            });
             input += 1;
             prepared_subs.push(file);
         } else {
-            map(&mut maps, &mut titles, 0, track);
+            maps.push(MappedTrack {
+                input: 0,
+                stream: track.index,
+                metadata: &track.metadata,
+                edited: None,
+                sidecar: false,
+            });
         }
     }
     for addition in &job.additions {
@@ -555,10 +628,20 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
                 cmd.args(["-protocol_whitelist", "file", "-i"])
                     .arg(local_path(path)?);
                 for track in keep {
-                    map(&mut maps, &mut titles, input, track);
+                    maps.push(MappedTrack {
+                        input,
+                        stream: track.index,
+                        metadata: &track.metadata,
+                        edited: None,
+                        sidecar: false,
+                    });
                 }
             }
-            Addition::Subtitle { path, edits, title } => {
+            Addition::Subtitle {
+                path,
+                edits,
+                metadata,
+            } => {
                 if !job.container.allows_srt() {
                     return Err(job.container.subtitle_note().into());
                 }
@@ -572,17 +655,13 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
                     .map_err(|err| format!("Couldn't stage the subtitle: {err}"))?;
                 cmd.args(["-protocol_whitelist", "file", "-f", "srt", "-i"])
                     .arg(prepared.path());
-                new_subs.push(maps.len());
-                map(
-                    &mut maps,
-                    &mut titles,
+                maps.push(MappedTrack {
                     input,
-                    &Track {
-                        index: 0,
-                        title: Some(title.clone()),
-                        subtitle_edit: None,
-                    },
-                );
+                    stream: 0,
+                    metadata,
+                    edited: None,
+                    sidecar: true,
+                });
                 prepared_subs.push(prepared);
             }
         }
@@ -592,44 +671,45 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
         return Err("There are no tracks to save.".into());
     }
     let expected_tracks = maps.len();
-    for (index, (input, stream)) in maps.into_iter().enumerate() {
-        cmd.arg("-map").arg(format!("{input}:{stream}"));
-        if !normalized.is_empty() {
+    let explicit_metadata = maps.iter().any(|track| track.edited.is_some());
+    for (index, track) in maps.iter().enumerate() {
+        cmd.arg("-map")
+            .arg(format!("{}:{}", track.input, track.stream));
+        if explicit_metadata {
             // An explicit stream metadata map turns off FFmpeg's implicit ones.
-            let (input, stream) = normalized
-                .iter()
-                .find(|(output, _, _)| *output == index)
-                .map(|(_, original, edit)| {
-                    cmd.arg(format!("-disposition:{index}"))
-                        .arg(&edit.disposition);
-                    (0, *original)
-                })
-                .unwrap_or((input, stream));
+            let (input, stream) = track
+                .edited
+                .map(|(original, _)| (0, original))
+                .unwrap_or((track.input, track.stream));
             cmd.arg(format!("-map_metadata:s:{index}"))
                 .arg(format!("{input}:s:{stream}"));
         }
-    }
-    for (index, title) in titles {
-        cmd.arg(format!("-metadata:s:{index}"))
-            .arg(format!("title={title}"));
-        if job.container.is_quicktime() {
-            cmd.arg(format!("-metadata:s:{index}"))
-                .arg(format!("handler_name={title}"));
-        }
+        let base = track
+            .edited
+            .map(|(_, edit)| edit.disposition.as_str())
+            .or(track.sidecar.then_some("0"));
+        track
+            .metadata
+            .write_args(&mut cmd, index, job.container, base)?;
     }
     cmd.args(["-map_metadata", "0", "-map_chapters", "0", "-c", "copy"]);
-    for (index, _, edit) in normalized {
-        if edit.format == TrackFormat::TimedText {
-            cmd.arg(format!("-c:{index}")).arg("mov_text");
-        }
-    }
     let subtitle_codec = match job.container {
         Container::Mp4 | Container::Mov => Some("mov_text"),
         Container::WebM => Some("webvtt"),
         _ => None,
     };
-    if let Some(codec) = subtitle_codec {
-        for index in new_subs {
+    for (index, track) in maps.iter().enumerate() {
+        let codec = if track
+            .edited
+            .is_some_and(|(_, edit)| edit.format == TrackFormat::TimedText)
+        {
+            Some("mov_text")
+        } else if track.sidecar {
+            subtitle_codec
+        } else {
+            None
+        };
+        if let Some(codec) = codec {
             cmd.arg(format!("-c:{index}")).arg(codec);
         }
     }

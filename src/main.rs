@@ -15,6 +15,7 @@ use std::thread;
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, ScrollArea, Ui, Vec2};
 use media::{
     Addition, Container, Export, SavedMovie, Stamp, Stream, Track, TrackExport, TrackFormat,
+    TrackMetadata,
 };
 use preview::Preview;
 use rfd::FileDialog;
@@ -124,12 +125,18 @@ struct EditableTrack {
     title: String,
     removed: bool,
     edits: Edits,
+    playback: Playback,
 }
 
 impl EditableTrack {
     fn new(stream: Stream) -> Self {
         Self {
             title: stream.player_title().into(),
+            playback: Playback {
+                language: track_language(&stream).into(),
+                default: stream.flag("default"),
+                forced: stream.flag("forced"),
+            },
             stream,
             removed: false,
             edits: Edits::default(),
@@ -139,20 +146,35 @@ impl EditableTrack {
     fn selection(&self) -> Option<Track> {
         (!self.removed).then(|| Track {
             index: self.stream.index,
-            title: (self.title.trim() != self.stream.player_title())
-                .then(|| self.title.trim().into()),
+            metadata: self.metadata(),
             subtitle_edit: (self.edits != Edits::default())
                 .then(|| self.stream.subtitle_edit(self.edits)),
         })
     }
 
+    fn metadata(&self) -> TrackMetadata {
+        let code = self.playback.language.trim();
+        TrackMetadata {
+            title: (self.title.trim() != self.stream.player_title())
+                .then(|| self.title.trim().into()),
+            language: (!code.eq_ignore_ascii_case(track_language(&self.stream)))
+                .then(|| code.into()),
+            default: (self.playback.default != self.stream.flag("default"))
+                .then_some(self.playback.default),
+            forced: (self.playback.forced != self.stream.flag("forced"))
+                .then_some(self.playback.forced),
+        }
+    }
+
     fn extract(&self, path: &Path, stamp: Option<Stamp>) -> TrackExport {
+        let mut metadata = self.metadata();
+        metadata.title = Some(self.title.trim().into());
         TrackExport {
             path: path.to_owned(),
             stream: Some(self.stream.index),
             stamp,
             format: self.stream.track_format(),
-            title: Some(self.title.trim().into()),
+            metadata,
             edits: self.edits,
         }
     }
@@ -168,6 +190,33 @@ struct SubtitleFile {
     edits: Edits,
     title: String,
     removed: bool,
+    playback: Playback,
+}
+
+impl SubtitleFile {
+    fn metadata(&self) -> TrackMetadata {
+        TrackMetadata {
+            title: Some(self.title.trim().into()),
+            language: (!self.playback.language.trim().is_empty())
+                .then(|| self.playback.language.trim().into()),
+            default: self.playback.default.then_some(true),
+            forced: self.playback.forced.then_some(true),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Playback {
+    language: String,
+    default: bool,
+    forced: bool,
+}
+
+fn track_language(stream: &Stream) -> &str {
+    stream
+        .tag("language")
+        .filter(|tag| !tag.eq_ignore_ascii_case("und"))
+        .unwrap_or_default()
 }
 
 struct Task {
@@ -407,29 +456,26 @@ impl App {
             {
                 empty = false;
                 ui.push_id(("original", track.stream.index), |ui| {
-                    track_row().show(ui, |ui| {
-                        match edit_track(ui, track, container.supports_titles()) {
-                            Some(RowAction::Export) => {
-                                extract =
-                                    Some(track.extract(&movie.info.path, Some(movie.info.stamp)))
-                            }
-                            Some(RowAction::Preview) => {
-                                preview = Some((
-                                    SubtitleTarget::Embedded(track.stream.index),
-                                    track.extract(&movie.info.path, Some(movie.info.stamp)),
-                                ))
-                            }
-                            None => (),
+                    track_row().show(ui, |ui| match edit_track(ui, track, container) {
+                        Some(RowAction::Export) => {
+                            extract = Some(track.extract(&movie.info.path, Some(movie.info.stamp)))
                         }
+                        Some(RowAction::Preview) => {
+                            preview = Some((
+                                SubtitleTarget::Embedded(track.stream.index),
+                                track.extract(&movie.info.path, Some(movie.info.stamp)),
+                            ))
+                        }
+                        None => (),
                     });
                 });
             }
             if audio {
                 empty &= self.audio.is_empty();
-                self.added_audio(ui, container.supports_titles(), &mut extract);
+                self.added_audio(ui, container, &mut extract);
             } else {
                 empty &= self.subs.is_empty();
-                self.added_subtitles(ui, &mut extract, &mut preview);
+                self.added_subtitles(ui, container, &mut extract, &mut preview);
             }
             if empty {
                 ui.label(muted(if audio {
@@ -449,14 +495,19 @@ impl App {
         }
     }
 
-    fn added_audio(&mut self, ui: &mut Ui, titles: bool, extract: &mut Option<TrackExport>) {
+    fn added_audio(
+        &mut self,
+        ui: &mut Ui,
+        container: Container,
+        extract: &mut Option<TrackExport>,
+    ) {
         for (i, item) in self.audio.iter_mut().enumerate() {
             ui.push_id(("audio", i), |ui| {
                 track_row().show(ui, |ui| {
                     file_row(ui, "ADDED AUDIO", &item.path);
                     for track in &mut item.tracks {
                         ui.push_id(track.stream.index, |ui| {
-                            if matches!(edit_track(ui, track, titles), Some(RowAction::Export)) {
+                            if matches!(edit_track(ui, track, container), Some(RowAction::Export)) {
                                 *extract = Some(track.extract(&item.path, None));
                             }
                         });
@@ -469,6 +520,7 @@ impl App {
     fn added_subtitles(
         &mut self,
         ui: &mut Ui,
+        container: Container,
         extract: &mut Option<TrackExport>,
         preview: &mut Option<(SubtitleTarget, TrackExport)>,
     ) {
@@ -477,6 +529,7 @@ impl App {
                 track_row().show(ui, |ui| {
                     file_row(ui, "ADDED SRT", &item.path);
                     let export = title_row(ui, &mut item.title, &mut item.removed, true);
+                    playback_row(ui, &mut item.playback, container, true);
                     let open_preview =
                         subtitle_controls(ui, &mut item.edits, TrackFormat::SubRip, true);
                     if export || open_preview {
@@ -485,7 +538,7 @@ impl App {
                             stream: None,
                             stamp: None,
                             format: TrackFormat::SubRip,
-                            title: None,
+                            metadata: TrackMetadata::default(), // An SRT file doesn't store these tags.
                             edits: item.edits,
                         };
                         if export {
@@ -627,6 +680,7 @@ impl App {
                     path,
                     edits: Edits::default(),
                     removed: false,
+                    playback: Playback::default(),
                 }
             }));
         }
@@ -714,7 +768,7 @@ impl App {
             Addition::Subtitle {
                 path: item.path.clone(),
                 edits: item.edits,
-                title: item.title.trim().into(),
+                metadata: item.metadata(),
             }
         }));
         let job = Export {
@@ -861,28 +915,26 @@ fn file_row(ui: &mut Ui, badge: &str, path: &Path) {
     });
 }
 
-fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) -> Option<RowAction> {
+fn edit_track(ui: &mut Ui, track: &mut EditableTrack, container: Container) -> Option<RowAction> {
     let stream = &track.stream;
     let mut details = vec![format!("#{}", stream.index)];
     if !stream.codec_name.is_empty() {
         details.push(stream.codec_name.to_ascii_uppercase());
     }
-    if let Some(language) = stream.tag("language").filter(|&s| s != "und") {
-        details.push(language.to_string());
-    }
     if let Some(channels) = stream.channels {
         details.push(format!("{channels} ch"));
     }
-    if stream.flag("default") {
-        details.push("default".into());
-    }
-    if stream.flag("forced") {
-        details.push("forced".into());
-    }
     ui.label(muted(details.join("  ·  ")));
-    let export = title_row(ui, &mut track.title, &mut track.removed, titles);
-    let preview = track.stream.codec_type == "subtitle"
-        && subtitle_controls(ui, &mut track.edits, track.stream.track_format(), true);
+    let export = title_row(
+        ui,
+        &mut track.title,
+        &mut track.removed,
+        container.supports_titles(),
+    );
+    let subtitle = stream.codec_type == "subtitle";
+    playback_row(ui, &mut track.playback, container, subtitle);
+    let preview =
+        subtitle && subtitle_controls(ui, &mut track.edits, track.stream.track_format(), true);
     if export {
         Some(RowAction::Export)
     } else if preview {
@@ -890,6 +942,80 @@ fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) -> Option<Ro
     } else {
         None
     }
+}
+
+fn playback_row(ui: &mut Ui, playback: &mut Playback, container: Container, subtitle: bool) {
+    const LANGUAGES: &[(&str, &str)] = &[
+        ("eng", "English"),
+        ("fas", "Persian"),
+        ("ara", "Arabic"),
+        ("aze", "Azerbaijani"),
+        ("zho", "Chinese"),
+        ("nld", "Dutch"),
+        ("fra", "French"),
+        ("deu", "German"),
+        ("hin", "Hindi"),
+        ("ita", "Italian"),
+        ("jpn", "Japanese"),
+        ("kor", "Korean"),
+        ("kur", "Kurdish"),
+        ("por", "Portuguese"),
+        ("rus", "Russian"),
+        ("spa", "Spanish"),
+        ("tur", "Turkish"),
+        ("ukr", "Ukrainian"),
+        ("urd", "Urdu"),
+    ];
+    let language_label = |code: &str| {
+        if code.is_empty() {
+            "Not set".into()
+        } else {
+            let lookup = if code.eq_ignore_ascii_case("per") {
+                "fas"
+            } else {
+                code
+            };
+            LANGUAGES
+                .iter()
+                .find(|(tag, _)| tag.eq_ignore_ascii_case(lookup))
+                .map_or_else(|| code.to_owned(), |(_, name)| format!("{name} ({code})"))
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(muted("Language"));
+        ui.add_enabled_ui(container.supports_language(), |ui| {
+            egui::ComboBox::from_id_salt("language")
+                .selected_text(language_label(&playback.language))
+                .width(135.0)
+                .height(300.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("ISO code");
+                        ui.add(egui::TextEdit::singleline(&mut playback.language).desired_width(52.0).char_limit(3).hint_text("eng"));
+                    });
+                    ui.separator();
+                    if ui.selectable_label(playback.language.is_empty(), "Not set").clicked() {
+                        playback.language.clear();
+                        ui.close();
+                    }
+                    for (code, _) in LANGUAGES {
+                        if ui.selectable_label(playback.language.eq_ignore_ascii_case(code), language_label(code)).clicked() {
+                            playback.language = (*code).into();
+                            ui.close();
+                        }
+                    }
+                }).response.on_hover_text("Language tag shown by players, separate from the track name");
+        }).response.on_disabled_hover_text("AVI doesn't store track language tags.");
+        ui.add_enabled(container.supports_default(), egui::Checkbox::new(&mut playback.default, "Default"))
+            .on_hover_text("Suggest this track as the default. MP4 and MOV may select the first track if none is marked.")
+            .on_disabled_hover_text("This format doesn't support editing the default flag.");
+        if subtitle {
+            ui.add_enabled(container.supports_forced(), egui::Checkbox::new(&mut playback.forced, "Forced"))
+                .on_hover_text("Ask the player to show this track even when regular subtitles are off")
+                .on_disabled_hover_text("Muxify edits the forced flag in MKV and WebM.");
+        }
+    });
 }
 
 fn subtitle_controls(

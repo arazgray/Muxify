@@ -5,28 +5,27 @@ A Rust desktop app for Linux, macOS, and Windows.</p>
 
 By [Araz Gray](https://arazgray.com). Licensed under the [MIT License](LICENSE).
 
-![Muxify comparing the original and right-to-left versions of a Persian subtitle cue](screenshot.png)
-
-*Subtitle direction preview in the current source build.*
+![Muxify's main editor showing audio and subtitle tracks, language tags, and playback flags](screenshot.png)
 
 ## Download
 
-**Muxify 1.0.0** · [Latest release](https://github.com/arazgray/Muxify/releases/latest)
+**Muxify 1.1.0** · [Latest release](https://github.com/arazgray/Muxify/releases/latest)
 
 | Platform | Download |
 | --- | --- |
-| Linux — Debian, Ubuntu, Kubuntu | [x86-64 (.deb)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/muxify_1.0.0_amd64.deb) |
-| Linux — Fedora | [x86-64 (.rpm)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/muxify-1.0.0-1.x86_64.rpm) |
-| Linux — Arch and other distributions | [x86-64 (.tar.gz)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/Muxify-1.0.0-linux-x86_64.tar.gz) |
-| macOS | [Apple silicon and Intel (.zip)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/Muxify-1.0.0-macos-universal.zip) |
-| Windows | [x86-64 (.zip)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/Muxify-1.0.0-windows-x86_64.zip) |
+| Linux — Debian, Ubuntu, Kubuntu | [x86-64 (.deb)](https://github.com/arazgray/Muxify/releases/download/v1.1.0/muxify_1.1.0_amd64.deb) |
+| Linux — Fedora | [x86-64 (.rpm)](https://github.com/arazgray/Muxify/releases/download/v1.1.0/muxify-1.1.0-1.x86_64.rpm) |
+| Linux — Arch and other distributions | [x86-64 (.tar.gz)](https://github.com/arazgray/Muxify/releases/download/v1.1.0/Muxify-1.1.0-linux-x86_64.tar.gz) |
+| macOS | [Apple silicon and Intel (.zip)](https://github.com/arazgray/Muxify/releases/download/v1.1.0/Muxify-1.1.0-macos-universal.zip) |
+| Windows | [x86-64 (.zip)](https://github.com/arazgray/Muxify/releases/download/v1.1.0/Muxify-1.1.0-windows-x86_64.zip) |
 
 ## Key features
 
 - Add audio or SRT tracks. Rename, remove, restore, or export individual tracks.
+- Set track languages and choose which tracks are marked **Default** or **Forced**, where supported by the container.
 - Keep the movie's container and copy encoded video and audio instead of re-encoding them. Use **Save** to replace the original after confirmation, or **Save As** to keep it.
 - Normalize Persian letters and digits in added SRTs and supported embedded text subtitles.
-- **In the current source build:** choose original, right-to-left, or left-to-right subtitle direction. **Preview…** compares a random cue before and after the change. The direction edit applies when you save the movie or export that subtitle.
+- Choose original, right-to-left, or left-to-right subtitle direction. **Preview…** compares a random cue before and after the change. The direction edit applies when you save the movie or export that subtitle.
 
 ## Install
 
@@ -47,6 +46,8 @@ If KDE Discover shows “Unknown” for a downloaded `.deb`, look in the package
 3. **Save** asks for confirmation before replacing the original. Muxify writes and checks a temporary file before replacing it. **Save As** creates a new file in the same format and won't overwrite an existing file.
 
 Supported containers: MKV, MP4/M4V, MOV, WebM, AVI and MPEG-TS. A track must be compatible with the movie's container. MKV copies SRT tracks as SubRip; MP4/MOV convert newly added SRTs to timed text, and WebM converts them to WebVTT. That conversion may change subtitle styling but never re-encodes video or audio. AVI and MPEG-TS can't accept added SRT tracks in Muxify. MPEG-TS doesn't support individual track titles.
+
+Track **Language** is separate from the name. Choose a language or enter a three-letter ISO code. **Default** is a playback hint; MP4 and MOV may still select the first track if none is marked. **Forced** is editable for MKV and WebM subtitles. Player preferences can override these flags.
 
 **Normalize Persian text** changes `ي`/`ى` to `ی`, `ك` to `ک`, and `٤٥٦` or `456` to `۴۵۶`. Use it on an added SRT or an embedded SubRip, ASS, WebVTT, or MP4/MOV timed-text track. It applies when saving the movie or exporting that track. Bitmap subtitles such as PGS don't contain editable text. Some MP4/MOV subtitle styling can change during normalization. Added SRT files can be UTF-8 or BOM-marked UTF-16; normalization also accepts Windows-1256.
 
