@@ -20,7 +20,7 @@ for size in 16 32 128 256 512; do
         --out "$tmp/Muxify.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil --convert icns "$tmp/Muxify.iconset" --output "$app/Contents/Resources/Muxify.icns"
-cp README.md LICENSE "$app/Contents/Resources/"
+cp README.md LICENSE assets/fonts/Vazirmatn-OFL.txt "$app/Contents/Resources/"
 cat >"$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

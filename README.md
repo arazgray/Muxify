@@ -1,14 +1,36 @@
-# Muxify
-
-<img src="assets/muxify.png" width="80" height="80" alt="Muxify icon">
-
-Muxify is a Rust desktop app for editing audio and subtitle tracks in your movies. It keeps the original container and copies the video and audio without re-encoding. Files are processed locally.
+<p align="center"><img src="assets/muxify.png" width="80" height="80" alt="Muxify logo"></p>
+<h1 align="center">Muxify</h1>
+<p align="center">Edit audio and subtitle tracks without re-encoding your video or audio.<br>
+A Rust desktop app for Linux, macOS, and Windows.</p>
 
 By [Araz Gray](https://arazgray.com). Licensed under the [MIT License](LICENSE).
 
+![Muxify comparing the original and right-to-left versions of a Persian subtitle cue](screenshot.png)
+
+*Subtitle direction preview in the current source build.*
+
+## Download
+
+**Muxify 1.0.0** · [Latest release](https://github.com/arazgray/Muxify/releases/latest)
+
+| Platform | Download |
+| --- | --- |
+| Linux — Debian, Ubuntu, Kubuntu | [x86-64 (.deb)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/muxify_1.0.0_amd64.deb) |
+| Linux — Fedora | [x86-64 (.rpm)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/muxify-1.0.0-1.x86_64.rpm) |
+| Linux — Arch and other distributions | [x86-64 (.tar.gz)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/Muxify-1.0.0-linux-x86_64.tar.gz) |
+| macOS | [Apple silicon and Intel (.zip)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/Muxify-1.0.0-macos-universal.zip) |
+| Windows | [x86-64 (.zip)](https://github.com/arazgray/Muxify/releases/download/v1.0.0/Muxify-1.0.0-windows-x86_64.zip) |
+
+## Key features
+
+- Add audio or SRT tracks. Rename, remove, restore, or export individual tracks.
+- Keep the movie's container and copy encoded video and audio instead of re-encoding them. Use **Save** to replace the original after confirmation, or **Save As** to keep it.
+- Normalize Persian letters and digits in added SRTs and supported embedded text subtitles.
+- **In the current source build:** choose original, right-to-left, or left-to-right subtitle direction. **Preview…** compares a random cue before and after the change. The direction edit applies when you save the movie or export that subtitle.
+
 ## Install
 
-Download a build from [Releases](https://github.com/arazgray/Muxify/releases). Muxify needs [FFmpeg and FFprobe](https://ffmpeg.org/download.html), which aren't bundled.
+Muxify processes files locally. It needs [FFmpeg and FFprobe](https://ffmpeg.org/download.html), which aren't bundled.
 
 - **Debian or Ubuntu (x86-64):** Install the `.deb` with `sudo apt install ./muxify_<version>_amd64.deb`.
 - **Fedora (x86-64):** Install `ffmpeg-free` or another FFmpeg package that provides `ffmpeg` and `ffprobe`, then install the `.rpm` with `sudo dnf install ./muxify-<version>-1.x86_64.rpm`.
@@ -30,6 +52,10 @@ Supported containers: MKV, MP4/M4V, MOV, WebM, AVI and MPEG-TS. A track must be 
 
 Audio exports use Matroska Audio (`.mka`) without re-encoding. Subtitle exports use SubRip (`.srt`), ASS (`.ass`), WebVTT (`.vtt`), PGS (`.sup`), or Matroska subtitles (`.mks`), depending on the track.
 
+The direction preview uses plain text, not the player's subtitle styling or placement. Direction changes use Unicode direction marks rather than reversing the text. They don't change cue timings.
+
 ## Build from source
 
 Install [Rust](https://rustup.rs/) 1.88 or newer and run `cargo run --locked --release`. Run `cargo test --locked` with FFmpeg and FFprobe installed to test subtitle handling, same-format saves and packet preservation.
+
+The preview uses [Vazirmatn](https://github.com/rastikerdar/vazirmatn/tree/v33.003), bundled under the [SIL Open Font License](assets/fonts/Vazirmatn-OFL.txt).

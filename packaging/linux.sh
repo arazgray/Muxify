@@ -16,11 +16,12 @@ install -Dm644 packaging/com.arazgray.muxify.desktop "$root/usr/share/applicatio
 install -Dm644 packaging/com.arazgray.muxify.metainfo.xml "$root/usr/share/metainfo/com.arazgray.muxify.metainfo.xml"
 install -Dm644 README.md "$root/usr/share/doc/muxify/README.md"
 install -Dm644 LICENSE "$root/usr/share/licenses/muxify/LICENSE"
+install -Dm644 assets/fonts/Vazirmatn-OFL.txt "$root/usr/share/licenses/muxify/Vazirmatn-OFL.txt"
 
 portable="$tmp/Muxify-$version-linux-x86_64"
 mkdir -p "$portable"
 install -m755 "$binary" "$portable/muxify"
-install -m644 README.md LICENSE assets/muxify.svg packaging/com.arazgray.muxify.metainfo.xml "$portable"
+install -m644 README.md LICENSE assets/fonts/Vazirmatn-OFL.txt assets/muxify.svg packaging/com.arazgray.muxify.metainfo.xml "$portable"
 tar -czf "$dist/Muxify-$version-linux-x86_64.tar.gz" -C "$tmp" "$(basename "$portable")"
 
 top=$tmp/rpm
@@ -42,6 +43,13 @@ Copyright: 2026 Araz Gray
 License: MIT
 EOF
     awk 'NR > 4 { print length ? " " $0 : " ." }' LICENSE
+    cat <<EOF
+
+Files: assets/fonts/*
+Copyright: 2015 The Vazirmatn Project Authors
+License: OFL-1.1
+EOF
+    awk 'NR > 2 { print length ? " " $0 : " ." }' assets/fonts/Vazirmatn-OFL.txt
 } >"$root/usr/share/doc/muxify/copyright"
 cat >"$root/DEBIAN/control" <<EOF
 Package: muxify

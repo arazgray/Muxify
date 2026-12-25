@@ -8,7 +8,7 @@ use std::{fs, thread, time::SystemTime};
 use serde::Deserialize;
 use tempfile::{Builder, NamedTempFile};
 
-use crate::subtitle;
+use crate::subtitle::{self, Edits};
 
 #[derive(Deserialize)]
 pub struct Probe {
@@ -185,7 +185,7 @@ impl Stream {
         }
     }
 
-    pub fn normalization(&self) -> Normalization {
+    pub fn subtitle_edit(&self, edits: Edits) -> SubtitleEdit {
         let mut flags: Vec<_> = self
             .disposition
             .iter()
@@ -193,8 +193,9 @@ impl Stream {
             .map(|(name, _)| name.as_str())
             .collect();
         flags.sort_unstable();
-        Normalization {
+        SubtitleEdit {
             format: self.track_format(),
+            edits,
             disposition: if flags.is_empty() {
                 "0".into()
             } else {
@@ -238,12 +239,13 @@ pub struct Export {
 pub struct Track {
     pub index: u32,
     pub title: Option<String>,
-    pub normalization: Option<Normalization>,
+    pub subtitle_edit: Option<SubtitleEdit>,
 }
 
-pub struct Normalization {
+pub struct SubtitleEdit {
     format: TrackFormat,
     disposition: String,
+    edits: Edits,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,19 +299,14 @@ impl TrackFormat {
         )
     }
 
-    fn normalize(self, file: &Path) -> Result<(), String> {
+    fn apply(self, file: &Path, edits: Edits) -> Result<(), String> {
         if !self.editable_text() {
-            return Err("This subtitle format doesn't support Persian text normalization.".into());
+            return Err("This subtitle format doesn't support text edits.".into());
         }
         let text = fs::read_to_string(file)
             .map_err(|err| format!("Couldn't read the subtitle text: {err}"))?;
-        let normalized = if self == Self::Ass {
-            subtitle::normalize_ass(&text)
-        } else {
-            subtitle::normalize(&text)
-        };
-        fs::write(file, normalized)
-            .map_err(|err| format!("Couldn't write the normalized subtitle: {err}"))
+        fs::write(file, subtitle::edit_file(&text, self == Self::Ass, edits))
+            .map_err(|err| format!("Couldn't write the edited subtitle: {err}"))
     }
 }
 
@@ -319,7 +316,7 @@ pub struct TrackExport {
     pub stamp: Option<Stamp>,
     pub format: TrackFormat,
     pub title: Option<String>,
-    pub persian: bool,
+    pub edits: Edits,
 }
 
 pub fn export_track(job: TrackExport, output: &Path) -> Result<PathBuf, String> {
@@ -332,11 +329,11 @@ pub fn export_track(job: TrackExport, output: &Path) -> Result<PathBuf, String> 
     let mut file = staged_file(&output, &format!(".{}", job.format.suffix()))?;
     if let Some(index) = job.stream {
         extract(&path, index, job.format, job.title.as_deref(), file.path())?;
-        if job.persian {
-            job.format.normalize(file.path())?;
+        if job.edits != Edits::default() {
+            job.format.apply(file.path(), job.edits)?;
         }
     } else {
-        file.write_all(subtitle::prepare(&path, job.persian)?.as_bytes())
+        file.write_all(subtitle::prepare(&path, job.edits)?.as_bytes())
             .map_err(|err| format!("Couldn't write the subtitle: {err}"))?;
     }
     if let Some(stamp) = job.stamp {
@@ -344,6 +341,36 @@ pub fn export_track(job: TrackExport, output: &Path) -> Result<PathBuf, String> 
     }
     publish(file, &output)?;
     Ok(output)
+}
+
+pub fn preview_cues(job: &TrackExport) -> Result<(Vec<String>, bool), String> {
+    if !job.format.editable_text() {
+        return Err("This track doesn't contain supported subtitle text.".into());
+    }
+    let path = local_path(&job.path)?;
+    if let Some(stamp) = job.stamp {
+        stamp.check(&path)?;
+    }
+    let ass = job.format == TrackFormat::Ass;
+    let text = if let Some(index) = job.stream {
+        let file = Builder::new()
+            .suffix(&format!(".{}", job.format.suffix()))
+            .tempfile()
+            .map_err(|err| format!("Couldn't stage the subtitle for preview: {err}"))?;
+        extract(&path, index, job.format, None, file.path())?;
+        fs::read_to_string(file.path())
+            .map_err(|err| format!("Couldn't read the subtitle preview: {err}"))?
+    } else {
+        subtitle::read_srt(&path, job.edits.persian)?
+    };
+    if let Some(stamp) = job.stamp {
+        stamp.check(&path)?;
+    }
+    let cues = subtitle::cues(&text, ass);
+    if cues.is_empty() {
+        return Err("No text cues found to preview.".into());
+    }
+    Ok((cues, ass))
 }
 
 fn extract(
@@ -446,7 +473,7 @@ pub enum Addition {
     },
     Subtitle {
         path: PathBuf,
-        persian: bool,
+        edits: Edits,
         title: String,
     },
 }
@@ -495,13 +522,13 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
         maps.push((input, track.index));
     };
     for track in &job.keep {
-        if let Some(edit) = &track.normalization {
+        if let Some(edit) = &track.subtitle_edit {
             let file = Builder::new()
                 .suffix(&format!(".{}", edit.format.suffix()))
                 .tempfile()
                 .map_err(|err| format!("Couldn't stage the subtitle: {err}"))?;
             extract(&movie, track.index, edit.format, None, file.path())?;
-            edit.format.normalize(file.path())?;
+            edit.format.apply(file.path(), edit.edits)?;
             cmd.args([
                 "-protocol_whitelist",
                 "file",
@@ -531,11 +558,7 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
                     map(&mut maps, &mut titles, input, track);
                 }
             }
-            Addition::Subtitle {
-                path,
-                persian,
-                title,
-            } => {
+            Addition::Subtitle { path, edits, title } => {
                 if !job.container.allows_srt() {
                     return Err(job.container.subtitle_note().into());
                 }
@@ -543,7 +566,7 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
                     .suffix(".srt")
                     .tempfile()
                     .map_err(|err| format!("Couldn't stage the subtitle: {err}"))?;
-                let text = subtitle::prepare(path, *persian)?;
+                let text = subtitle::prepare(path, *edits)?;
                 prepared
                     .write_all(text.as_bytes())
                     .map_err(|err| format!("Couldn't stage the subtitle: {err}"))?;
@@ -557,7 +580,7 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
                     &Track {
                         index: 0,
                         title: Some(title.clone()),
-                        normalization: None,
+                        subtitle_edit: None,
                     },
                 );
                 prepared_subs.push(prepared);

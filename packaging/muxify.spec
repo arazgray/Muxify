@@ -25,3 +25,4 @@ tar -xzf "%{SOURCE0}" -C "%{buildroot}"
 %{_datadir}/icons/hicolor/scalable/apps/muxify.svg
 %doc %{_datadir}/doc/muxify/README.md
 %license %{_datadir}/licenses/muxify/LICENSE
+%license %{_datadir}/licenses/muxify/Vazirmatn-OFL.txt

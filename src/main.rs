@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod media;
+mod preview;
 mod subtitle;
 
 use std::io::Cursor;
@@ -15,7 +16,9 @@ use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Scroll
 use media::{
     Addition, Container, Export, SavedMovie, Stamp, Stream, Track, TrackExport, TrackFormat,
 };
+use preview::Preview;
 use rfd::FileDialog;
+use subtitle::{Direction, Edits};
 
 const BG: Color32 = Color32::from_rgb(16, 19, 25);
 const PANEL: Color32 = Color32::from_rgb(25, 30, 39);
@@ -87,6 +90,7 @@ struct App {
     notice: Option<(bool, String)>,
     confirm_save: bool,
     about: bool,
+    preview: Option<(SubtitleTarget, Preview)>,
 }
 
 struct Movie {
@@ -119,7 +123,7 @@ struct EditableTrack {
     stream: Stream,
     title: String,
     removed: bool,
-    persian: bool,
+    edits: Edits,
 }
 
 impl EditableTrack {
@@ -128,7 +132,7 @@ impl EditableTrack {
             title: stream.player_title().into(),
             stream,
             removed: false,
-            persian: false,
+            edits: Edits::default(),
         }
     }
 
@@ -137,7 +141,8 @@ impl EditableTrack {
             index: self.stream.index,
             title: (self.title.trim() != self.stream.player_title())
                 .then(|| self.title.trim().into()),
-            normalization: self.persian.then(|| self.stream.normalization()),
+            subtitle_edit: (self.edits != Edits::default())
+                .then(|| self.stream.subtitle_edit(self.edits)),
         })
     }
 
@@ -148,7 +153,7 @@ impl EditableTrack {
             stamp,
             format: self.stream.track_format(),
             title: Some(self.title.trim().into()),
-            persian: self.persian,
+            edits: self.edits,
         }
     }
 }
@@ -160,7 +165,7 @@ struct AudioFile {
 
 struct SubtitleFile {
     path: PathBuf,
-    persian: bool,
+    edits: Edits,
     title: String,
     removed: bool,
 }
@@ -181,6 +186,18 @@ enum Done {
     Movie(Movie, bool),
     Audio(AudioFile),
     Saved(PathBuf),
+    Cues(SubtitleTarget, Vec<String>, bool, Edits),
+}
+
+#[derive(Clone, Copy)]
+enum SubtitleTarget {
+    Embedded(u32),
+    Added(usize),
+}
+
+enum RowAction {
+    Export,
+    Preview,
 }
 
 impl eframe::App for App {
@@ -222,6 +239,9 @@ impl eframe::App for App {
         }
         if self.about {
             self.about_panel(ctx);
+        }
+        if self.preview.is_some() {
+            self.preview_panel(ctx);
         }
     }
 }
@@ -268,6 +288,61 @@ impl App {
         }
     }
 
+    fn preview_panel(&mut self, ctx: &egui::Context) {
+        let (target, preview) = self.preview.as_mut().expect("preview opened");
+        let mut apply = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::new("subtitle-preview")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 56.0).clamp(380.0, 670.0));
+            ui.heading("Subtitle direction preview");
+            ui.label(muted(
+                "Compare one cue from this track. Player styling and placement may differ.",
+            ));
+            subtitle_controls(ui, &mut preview.edits, TrackFormat::SubRip, false);
+            preview.show(ui, BG);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(preview.multiple(), egui::Button::new("Another cue"))
+                    .clicked()
+                {
+                    preview.another();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    apply = ui
+                        .add(
+                            egui::Button::new(RichText::new("Apply").color(BG).strong())
+                                .fill(ACCENT),
+                        )
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        });
+        if apply {
+            let edits = preview.edits;
+            match *target {
+                SubtitleTarget::Embedded(index) => {
+                    if let Some(track) = self.movie.as_mut().and_then(|movie| {
+                        movie
+                            .tracks
+                            .iter_mut()
+                            .find(|track| track.stream.index == index)
+                    }) {
+                        track.edits = edits;
+                    }
+                }
+                SubtitleTarget::Added(index) => {
+                    if let Some(track) = self.subs.get_mut(index) {
+                        track.edits = edits;
+                    }
+                }
+            }
+        }
+        if apply || cancel || modal.should_close() {
+            self.preview = None;
+        }
+    }
+
     fn movie_panel(&mut self, ui: &mut Ui) {
         panel().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -298,6 +373,7 @@ impl App {
     fn track_panel(&mut self, ui: &mut Ui, title: &str, audio: bool) {
         let container = self.movie.as_ref().expect("movie loaded").container;
         let mut extract = None;
+        let mut preview = None;
         panel().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).size(17.0).strong());
@@ -332,8 +408,18 @@ impl App {
                 empty = false;
                 ui.push_id(("original", track.stream.index), |ui| {
                     track_row().show(ui, |ui| {
-                        if edit_track(ui, track, container.supports_titles()) {
-                            extract = Some(track.extract(&movie.info.path, Some(movie.info.stamp)));
+                        match edit_track(ui, track, container.supports_titles()) {
+                            Some(RowAction::Export) => {
+                                extract =
+                                    Some(track.extract(&movie.info.path, Some(movie.info.stamp)))
+                            }
+                            Some(RowAction::Preview) => {
+                                preview = Some((
+                                    SubtitleTarget::Embedded(track.stream.index),
+                                    track.extract(&movie.info.path, Some(movie.info.stamp)),
+                                ))
+                            }
+                            None => (),
                         }
                     });
                 });
@@ -343,7 +429,7 @@ impl App {
                 self.added_audio(ui, container.supports_titles(), &mut extract);
             } else {
                 empty &= self.subs.is_empty();
-                self.added_subtitles(ui, &mut extract);
+                self.added_subtitles(ui, &mut extract, &mut preview);
             }
             if empty {
                 ui.label(muted(if audio {
@@ -355,6 +441,11 @@ impl App {
         });
         if let Some(job) = extract {
             self.export_one(ui.ctx(), job);
+        } else if let Some((target, job)) = preview {
+            self.start(ui.ctx(), "Reading subtitle cues…", None, move |_| {
+                let (cues, ass) = media::preview_cues(&job)?;
+                Ok(Done::Cues(target, cues, ass, job.edits))
+            });
         }
     }
 
@@ -365,7 +456,7 @@ impl App {
                     file_row(ui, "ADDED AUDIO", &item.path);
                     for track in &mut item.tracks {
                         ui.push_id(track.stream.index, |ui| {
-                            if edit_track(ui, track, titles) {
+                            if matches!(edit_track(ui, track, titles), Some(RowAction::Export)) {
                                 *extract = Some(track.extract(&item.path, None));
                             }
                         });
@@ -375,22 +466,33 @@ impl App {
         }
     }
 
-    fn added_subtitles(&mut self, ui: &mut Ui, extract: &mut Option<TrackExport>) {
+    fn added_subtitles(
+        &mut self,
+        ui: &mut Ui,
+        extract: &mut Option<TrackExport>,
+        preview: &mut Option<(SubtitleTarget, TrackExport)>,
+    ) {
         for (i, item) in self.subs.iter_mut().enumerate() {
             ui.push_id(("srt", i), |ui| {
                 track_row().show(ui, |ui| {
                     file_row(ui, "ADDED SRT", &item.path);
                     let export = title_row(ui, &mut item.title, &mut item.removed, true);
-                    normalize_check(ui, &mut item.persian, TrackFormat::SubRip);
-                    if export {
-                        *extract = Some(TrackExport {
+                    let open_preview =
+                        subtitle_controls(ui, &mut item.edits, TrackFormat::SubRip, true);
+                    if export || open_preview {
+                        let job = TrackExport {
                             path: item.path.clone(),
                             stream: None,
                             stamp: None,
                             format: TrackFormat::SubRip,
                             title: None,
-                            persian: item.persian,
-                        });
+                            edits: item.edits,
+                        };
+                        if export {
+                            *extract = Some(job);
+                        } else {
+                            *preview = Some((SubtitleTarget::Added(i), job));
+                        }
                     }
                 });
             });
@@ -523,7 +625,7 @@ impl App {
                         .to_string_lossy()
                         .into_owned(),
                     path,
-                    persian: false,
+                    edits: Edits::default(),
                     removed: false,
                 }
             }));
@@ -535,8 +637,8 @@ impl App {
             .stream
             .map(|index| format!("track-{index}"))
             .unwrap_or_else(|| {
-                if job.persian {
-                    "persian".into()
+                if job.edits != Edits::default() {
+                    "edited".into()
                 } else {
                     "copy".into()
                 }
@@ -611,7 +713,7 @@ impl App {
         additions.extend(self.subs.iter().filter(|item| !item.removed).map(|item| {
             Addition::Subtitle {
                 path: item.path.clone(),
-                persian: item.persian,
+                edits: item.edits,
                 title: item.title.trim().into(),
             }
         }));
@@ -691,6 +793,9 @@ impl App {
             Ok(Done::Saved(path)) => {
                 self.notice = Some((false, format!("Saved to {}", path.display())))
             }
+            Ok(Done::Cues(target, cues, ass, edits)) => {
+                self.preview = Some((target, Preview::new(cues, ass, edits)));
+            }
             Err(err) => self.notice = Some((true, err)),
         }
     }
@@ -756,7 +861,7 @@ fn file_row(ui: &mut Ui, badge: &str, path: &Path) {
     });
 }
 
-fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) -> bool {
+fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) -> Option<RowAction> {
     let stream = &track.stream;
     let mut details = vec![format!("#{}", stream.index)];
     if !stream.codec_name.is_empty() {
@@ -776,23 +881,50 @@ fn edit_track(ui: &mut Ui, track: &mut EditableTrack, titles: bool) -> bool {
     }
     ui.label(muted(details.join("  ·  ")));
     let export = title_row(ui, &mut track.title, &mut track.removed, titles);
-    if track.stream.codec_type == "subtitle" {
-        normalize_check(ui, &mut track.persian, track.stream.track_format());
+    let preview = track.stream.codec_type == "subtitle"
+        && subtitle_controls(ui, &mut track.edits, track.stream.track_format(), true);
+    if export {
+        Some(RowAction::Export)
+    } else if preview {
+        Some(RowAction::Preview)
+    } else {
+        None
     }
-    export
 }
 
-fn normalize_check(ui: &mut Ui, persian: &mut bool, format: TrackFormat) {
-    ui.add_enabled(
-        format.editable_text(),
-        egui::Checkbox::new(persian, "Normalize Persian text"),
-    )
-    .on_hover_text(if format == TrackFormat::TimedText {
-        "Normalize on save or export. Some timed-text styling may change."
-    } else {
-        "Convert Arabic yeh, kaf, and digits to Persian forms on save or export."
+fn subtitle_controls(
+    ui: &mut Ui,
+    edits: &mut Edits,
+    format: TrackFormat,
+    show_preview: bool,
+) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        if !format.editable_text() {
+            ui.label(muted("Text editing unavailable for this subtitle format."));
+            return false;
+        }
+        ui.checkbox(&mut edits.persian, "Normalize Persian text")
+            .on_hover_text(if format == TrackFormat::TimedText {
+                "Normalize on save or export. Some timed-text styling may change."
+            } else {
+                "Convert Arabic yeh, kaf, and digits to Persian forms on save or export."
+            });
+        ui.label(muted("Text direction"));
+        egui::ComboBox::from_id_salt("subtitle-direction")
+            .selected_text(edits.direction.label())
+            .width(105.0)
+            .show_ui(ui, |ui| {
+                for direction in Direction::ALL {
+                    ui.selectable_value(&mut edits.direction, direction, direction.label());
+                }
+            });
+        show_preview
+            && ui
+                .button("Preview…")
+                .on_hover_text("Compare a random cue before saving")
+                .clicked()
     })
-    .on_disabled_hover_text("This subtitle format doesn't contain supported editable text.");
+    .inner
 }
 
 fn title_row(ui: &mut Ui, title: &mut String, removed: &mut bool, titles: bool) -> bool {

@@ -1,4 +1,14 @@
 use super::*;
+use crate::subtitle::Direction;
+
+const PERSIAN: Edits = Edits {
+    persian: true,
+    direction: Direction::Original,
+};
+const RTL_PERSIAN: Edits = Edits {
+    persian: true,
+    direction: Direction::Rtl,
+};
 
 fn ffmpeg(dir: &Path, args: &[&str]) -> Vec<u8> {
     let output = Command::new("ffmpeg")
@@ -47,7 +57,7 @@ fn select(index: u32) -> Track {
     Track {
         index,
         title: None,
-        normalization: None,
+        subtitle_edit: None,
     }
 }
 
@@ -55,7 +65,7 @@ fn named(index: u32, title: &str) -> Track {
     Track {
         index,
         title: Some(title.into()),
-        normalization: None,
+        subtitle_edit: None,
     }
 }
 
@@ -162,7 +172,7 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
             },
             Addition::Subtitle {
                 path: dir.join("new.srt"),
-                persian: true,
+                edits: PERSIAN,
                 title: "Persian subtitles".into(),
             },
         ],
@@ -243,7 +253,7 @@ fn removes_and_attaches_tracks_without_changing_video_or_audio_packets() {
             stamp: None,
             format: TrackFormat::Audio,
             title: Some("Exported audio".into()),
-            persian: false,
+            edits: Edits::default(),
         },
         &extracted,
     )
@@ -314,7 +324,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
             keep: vec![select(0), named(1, "Original audio")],
             additions: vec![Addition::Subtitle {
                 path: sub,
-                persian: false,
+                edits: Edits::default(),
                 title: "Persian".into(),
             }],
             output: output.clone(),
@@ -340,7 +350,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
             stamp: Some(saved.stamp),
             format: TrackFormat::TimedText,
             title: None,
-            persian: true,
+            edits: RTL_PERSIAN,
         },
         &extracted,
     )
@@ -348,7 +358,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
     assert!(
         fs::read_to_string(extracted)
             .unwrap()
-            .contains("00:00:00,100 --> 00:00:00,800\nیک ۴۵۶")
+            .contains("00:00:00,100 --> 00:00:00,800\n\u{200f}یک ۴۵۶")
     );
     let normalized = export(
         Export {
@@ -361,7 +371,7 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
                 Track {
                     index: 2,
                     title: None,
-                    normalization: Some(saved.probe.streams[2].normalization()),
+                    subtitle_edit: Some(saved.probe.streams[2].subtitle_edit(RTL_PERSIAN)),
                 },
             ],
             additions: vec![],
@@ -386,7 +396,9 @@ fn saves_mp4_with_player_names_and_timed_text_without_encoding_av() {
             "pipe:1",
         ],
     );
-    assert!(String::from_utf8_lossy(&srt).contains("00:00:00,100 --> 00:00:00,800\nیک ۴۵۶"));
+    assert!(
+        String::from_utf8_lossy(&srt).contains("00:00:00,100 --> 00:00:00,800\n\u{200f}یک ۴۵۶")
+    );
     for stream in ["v:0", "a:0"] {
         assert_eq!(
             packet_hashes(dir, "original.mp4", stream),
@@ -427,15 +439,18 @@ fn sidecar_export_never_overwrites() {
         stamp: None,
         format: TrackFormat::SubRip,
         title: None,
-        persian: true,
+        edits: RTL_PERSIAN,
     };
+    let (cues, ass) = preview_cues(&extract()).unwrap();
+    assert!(!ass);
+    assert_eq!(cues, vec!["يك 456\n"]);
     assert!(export_track(extract(), &input).is_err());
     export_track(extract(), &output).unwrap();
     assert!(export_track(extract(), &output).is_err());
     assert_eq!(fs::read_to_string(input).unwrap(), original);
     assert_eq!(
         fs::read_to_string(output).unwrap(),
-        "1\n00:00:00,000 --> 00:00:01,000\nیک ۴۵۶\n"
+        "1\n00:00:00,000 --> 00:00:01,000\n\u{200f}یک ۴۵۶\n"
     );
 }
 
@@ -491,7 +506,7 @@ fn normalizes_embedded_ass_and_subrip_in_place_in_the_track_order() {
         .map(|stream| Track {
             index: stream.index,
             title: None,
-            normalization: (stream.codec_type == "subtitle").then(|| stream.normalization()),
+            subtitle_edit: (stream.codec_type == "subtitle").then(|| stream.subtitle_edit(PERSIAN)),
         })
         .collect();
     let saved = export(
@@ -583,7 +598,7 @@ fn normalizes_embedded_webvtt_without_converting_the_video() {
                 Track {
                     index: 1,
                     title: None,
-                    normalization: Some(probe.streams[1].normalization()),
+                    subtitle_edit: Some(probe.streams[1].subtitle_edit(PERSIAN)),
                 },
             ],
             additions: vec![],
