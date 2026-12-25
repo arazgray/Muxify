@@ -476,6 +476,8 @@ fn extract(
         },
     ]);
     if matches!(format, TrackFormat::Audio | TrackFormat::OtherSubtitle) {
+        // Older FFmpeg defaults to inferring a default track in Matroska.
+        cmd.args(["-default_mode", "passthrough"]);
         cmd.args(["-map_metadata:s:0", &format!("0:s:{index}")]);
         if let Some(metadata) = metadata {
             metadata.write_args(&mut cmd, 0, Container::Mkv, None)?;
@@ -715,6 +717,9 @@ pub fn export(job: Export, mut progress: impl FnMut(f64)) -> Result<SavedMovie, 
     }
     if job.container.is_quicktime() {
         cmd.args(["-movflags", "+faststart", "-write_tmcd", "0"]);
+    }
+    if matches!(job.container, Container::Mkv | Container::WebM) {
+        cmd.args(["-default_mode", "passthrough"]);
     }
     if job.container == Container::Ts
         && job.container.extension(&movie).eq_ignore_ascii_case("m2ts")
