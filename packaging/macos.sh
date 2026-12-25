@@ -11,7 +11,7 @@ mkdir -p "$dist" "$app/Contents/MacOS" "$app/Contents/Resources" "$tmp/Muxify.ic
 lipo -create target/aarch64-apple-darwin/release/muxify target/x86_64-apple-darwin/release/muxify \
     -output "$app/Contents/MacOS/muxify"
 chmod 755 "$app/Contents/MacOS/muxify"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/muxify"
+lipo "$app/Contents/MacOS/muxify" -verify_arch arm64 x86_64
 
 for size in 16 32 128 256 512; do
     sips -s format png -z "$size" "$size" assets/muxify.png \
